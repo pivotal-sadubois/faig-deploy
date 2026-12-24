@@ -22,5 +22,3 @@ kubectl exec \
   -n filesystem-mcp-server \
   "$POD" -- \
   ls -lah /data
-
-
