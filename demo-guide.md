@@ -1,5 +1,9 @@
 # FortiAIGate 8.0.2 – Demo Script
 
+For Anna’s invoice lookup and two safe blocking tests, see [MCP inspection in Open WebUI](a2a-agents/payment_demo_guide.md#mcp-inspection-in-open-webui).
+
+For the separate two-agent scenario, see [Who approved the invoice?](a2a-agents/payment_demo_guide.md). Confirm A2A gateway support on your target build before demonstrating inspection.
+
 For **FortiAIGate 8.0.2 GA (build 0055)** deployed with the **"Deploy FortiAIGate 8.0.2"** workflow
 (`deploy-802.yml`, inputs `demo_guardrails`, `demo_tenants` = true) or locally with `./deploy.sh` and
 `FAIG_SCANNERS_ENABLED=true`, `FAIG_802_DEMO_TENANTS=true`. Every expected result below was observed on a live
