@@ -1,0 +1,41 @@
+x-agent: &agent
+  image: node:22-alpine
+  user: "1000:1000"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  command: ["node", "/demo/agent.mjs"]
+  volumes:
+    - ./base/agent.mjs:/demo/agent.mjs:ro
+    - ./base/mcp.mjs:/demo/mcp.mjs:ro
+    - ./base/invoices.json:/demo/invoices.json:ro
+  labels:
+    faig.a2a.revision: "${A2A_REVISION:-local}"
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1))"]
+    interval: 10s
+    timeout: 4s
+    retries: 5
+    start_period: 5s
+
+services:
+  invoice:
+    <<: *agent
+    environment:
+      ROLE: invoice
+    ports: ["127.0.0.1:18081:8080"]
+    networks: [frontend]
+    depends_on:
+      payment:
+        condition: service_healthy
+  payment:
+    <<: *agent
+    environment:
+      ROLE: payment
+    networks: [approval]
+
+networks:
+  frontend: {}
+  approval:
+    internal: true

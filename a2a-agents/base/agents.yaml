@@ -1,0 +1,133 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: faig-a2a
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: payment-ingress
+  labels: {app: payment-policy}
+spec:
+  podSelector:
+    matchLabels: {app: payment}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: invoice}
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: invoice-ingress
+spec:
+  podSelector:
+    matchLabels: {app: invoice}
+  policyTypes: [Ingress]
+  ingress: []
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: invoice
+spec:
+  selector: {app: invoice}
+  ports:
+    - {name: http, port: 8080, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: invoice
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: invoice}
+  template:
+    metadata:
+      labels: {app: invoice}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: node:22-alpine
+          command: ["node", "/demo/agent.mjs"]
+          ports:
+            - {name: http, containerPort: 8080}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 3
+          volumeMounts:
+            - {name: code, mountPath: /demo, readOnly: true}
+          env:
+            - {name: ROLE, value: invoice}
+            - {name: CARD_URL, value: "http://invoice.faig-a2a.svc.cluster.local:8080/a2a"}
+            - {name: MODE, value: direct}
+      volumes:
+        - name: code
+          configMap: {name: a2a-code}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment
+spec:
+  selector: {app: payment}
+  ports:
+    - {name: http, port: 8080, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: payment}
+  template:
+    metadata:
+      labels: {app: payment}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: node:22-alpine
+          command: ["node", "/demo/agent.mjs"]
+          ports:
+            - {name: http, containerPort: 8080}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 3
+          volumeMounts:
+            - {name: code, mountPath: /demo, readOnly: true}
+          env:
+            - {name: ROLE, value: payment}
+            - {name: CARD_URL, value: "http://payment.faig-a2a.svc.cluster.local:8080/a2a"}
+      volumes:
+        - name: code
+          configMap: {name: a2a-code}

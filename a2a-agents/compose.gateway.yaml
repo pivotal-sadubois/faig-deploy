@@ -1,0 +1,13 @@
+services:
+  invoice:
+    labels:
+      faig.a2a.credentials: ${A2A_TOKEN_REVISION:?Missing invoice credential revision}
+    environment:
+      MODE: gateway
+      GATEWAY_URL: ${A2A_GATEWAY_URL:?Set the HTTPS A2A gateway endpoint}
+      TOKEN_FILE: /run/secrets/a2a_token
+    secrets: [a2a_token]
+
+secrets:
+  a2a_token:
+    file: ${A2A_TOKEN_FILE:?Missing invoice credential file}

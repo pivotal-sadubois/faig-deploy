@@ -1,0 +1,10 @@
+services:
+  invoice:
+    environment:
+      INVOICE_MCP_URL: http://filesystem-mcp:8123/mcp
+    networks: [filesystem]
+
+networks:
+  filesystem:
+    external: true
+    name: faig-extras_default

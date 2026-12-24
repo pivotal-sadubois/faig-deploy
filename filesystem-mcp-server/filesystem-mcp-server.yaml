@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: filesystem-mcp-data
+  namespace: filesystem-mcp-server
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: efs-sc-faig
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: filesystem-mcp
+  namespace: filesystem-mcp-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: filesystem-mcp
+  template:
+    metadata:
+      labels:
+        app: filesystem-mcp
+    spec:
+      containers:
+        - name: filesystem-mcp
+          image: ghcr.io/njbrake/filesystem-mcp-server:main
+          args:
+            - "--allowed-root"
+            - "/data"
+            - "--port"
+            - "8123"
+          ports:
+            - name: mcp
+              containerPort: 8123
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: filesystem-mcp-data
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: filesystem-mcp
+  namespace: filesystem-mcp-server
+spec:
+  type: ClusterIP
+  selector:
+    app: filesystem-mcp
+  ports:
+    - name: mcp
+      port: 8123
+      targetPort: 8123

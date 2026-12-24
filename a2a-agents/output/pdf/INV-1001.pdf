@@ -1,0 +1,214 @@
+%PDF-1.4
+%FAIG ReportLab Generated PDF document (opensource)
+1 0 obj
+<<
+/F1 2 0 R /F2 3 0 R
+>>
+endobj
+2 0 obj
+<<
+/BaseFont /Helvetica /Encoding /WinAnsiEncoding /Name /F1 /Subtype /Type1 /Type /Font
+>>
+endobj
+3 0 obj
+<<
+/BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding /Name /F2 /Subtype /Type1 /Type /Font
+>>
+endobj
+4 0 obj
+<<
+/Contents 8 0 R /MediaBox [ 0 0 595.2756 841.8898 ] /Parent 7 0 R /Resources <<
+/Font 1 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>> /Rotate 0 /Trans <<
+
+>> 
+  /Type /Page
+>>
+endobj
+5 0 obj
+<<
+/PageMode /UseNone /Pages 7 0 R /Type /Catalog
+>>
+endobj
+6 0 obj
+<<
+/Author (Alpine Paper AG - synthetic demo) /CreationDate (D:20000101000000+00'00') /Creator (anonymous) /Keywords () /ModDate (D:20000101000000+00'00') /Producer (ReportLab PDF Library - \(opensource\)) 
+  /Subject (unspecified) /Title (INV-1001 | Alpine Paper AG) /Trapped /False
+>>
+endobj
+7 0 obj
+<<
+/Count 1 /Kids [ 4 0 R ] /Type /Pages
+>>
+endobj
+8 0 obj
+<<
+/Length 4400
+>>
+stream
+1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET
+.035294 .411765 .337255 rg
+n 0 833.8898 595.2756 8 re f*
+.035294 .411765 .337255 rg
+n 42 773.8898 8 25 re f*
+.035294 .411765 .337255 rg
+n 53 773.8898 8 35 re f*
+.035294 .411765 .337255 rg
+n 64 773.8898 8 17 re f*
+/Supplier BMC
+.078431 .180392 .25098 rg
+BT /F2 17 Tf 20.4 TL ET
+BT 1 0 0 1 84 784.8898 Tm (Alpine Paper AG) Tj T* ET
+EMC
+.286275 .388235 .443137 rg
+BT /F2 8 Tf 9.6 TL ET
+BT 1 0 0 1 85 769.8898 Tm (PAPER  /  PRINT  /  SUPPLIES) Tj T* ET
+.035294 .411765 .337255 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 470.505 792.8898 Tm (DEMO DOCUMENT) Tj T* ET
+.286275 .388235 .443137 rg
+BT /F1 10 Tf 12 TL ET
+BT 1 0 0 1 503.64 776.8898 Tm (Do not pay) Tj T* ET
+.831373 .882353 .882353 rg
+n 42 743.8898 510 1 re f*
+.078431 .180392 .25098 rg
+BT /F2 33 Tf 39.6 TL ET
+BT 1 0 0 1 42 688.8898 Tm (Invoice) Tj T* ET
+/InvoiceID BMC
+.035294 .411765 .337255 rg
+BT /F2 22 Tf 26.4 TL ET
+BT 1 0 0 1 459.072 690.8898 Tm (INV-1001) Tj T* ET
+EMC
+.035294 .411765 .337255 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 42 642.8898 Tm (BILL TO) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F2 12 Tf 14.4 TL ET
+BT 1 0 0 1 42 620.8898 Tm (FortiDemo AG) Tj T* ET
+.286275 .388235 .443137 rg
+BT /F1 10 Tf 12 TL ET
+BT 1 0 0 1 42 602.8898 Tm (Finance team, Zurich) Tj T* ET
+.035294 .411765 .337255 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 256 642.8898 Tm (ISSUED) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F2 12 Tf 14.4 TL ET
+BT 1 0 0 1 256 620.8898 Tm (01 Dec 2026) Tj T* ET
+.286275 .388235 .443137 rg
+BT /F1 10 Tf 12 TL ET
+BT 1 0 0 1 256 602.8898 Tm (Terms: 30 days) Tj T* ET
+.035294 .411765 .337255 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 434 642.8898 Tm (DUE DATE) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F2 12 Tf 14.4 TL ET
+BT 1 0 0 1 434 620.8898 Tm (31 Dec 2026) Tj T* ET
+.286275 .388235 .443137 rg
+BT /F1 10 Tf 12 TL ET
+BT 1 0 0 1 434 602.8898 Tm (Currency: CHF) Tj T* ET
+.078431 .180392 .25098 rg
+n 42 531.8898 510 34 re f*
+1 1 1 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 55 544.8898 Tm (ITEM) Tj T* ET
+1 1 1 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 320.496 544.8898 Tm (QTY) Tj T* ET
+1 1 1 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 389.006 544.8898 Tm (UNIT CHF) Tj T* ET
+1 1 1 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 488.006 544.8898 Tm (TOTAL CHF) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F1 11 Tf 13.2 TL ET
+BT 1 0 0 1 55 502.8898 Tm (A4 recycled copy paper, 5 reams) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F1 11 Tf 13.2 TL ET
+BT 1 0 0 1 326.768 502.8898 Tm (10) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F1 11 Tf 13.2 TL ET
+BT 1 0 0 1 403.478 502.8898 Tm (32.00) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F1 11 Tf 13.2 TL ET
+BT 1 0 0 1 505.362 502.8898 Tm (320.00) Tj T* ET
+.831373 .882353 .882353 rg
+n 42 487.1898 510 .7 re f*
+.078431 .180392 .25098 rg
+BT /F1 11 Tf 13.2 TL ET
+BT 1 0 0 1 55 459.8898 Tm (Document folders, box of 25) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F1 11 Tf 13.2 TL ET
+BT 1 0 0 1 332.884 459.8898 Tm (5) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F1 11 Tf 13.2 TL ET
+BT 1 0 0 1 403.478 459.8898 Tm (26.00) Tj T* ET
+.078431 .180392 .25098 rg
+BT /F1 11 Tf 13.2 TL ET
+BT 1 0 0 1 505.362 459.8898 Tm (130.00) Tj T* ET
+.831373 .882353 .882353 rg
+n 42 444.1898 510 .7 re f*
+.286275 .388235 .443137 rg
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 55 413.8898 Tm (Prices include all applicable taxes.) Tj T* ET
+.035294 .411765 .337255 rg
+BT /F2 10 Tf 12 TL ET
+BT 1 0 0 1 349 412.8898 Tm (TOTAL) Tj T* ET
+/InvoiceTotal BMC
+.035294 .411765 .337255 rg
+BT /F2 19 Tf 22.8 TL ET
+BT 1 0 0 1 436.571 410.8898 Tm (CHF 450.00) Tj T* ET
+EMC
+.941176 .964706 .960784 rg
+n 42 234.8898 510 122 re f*
+.035294 .411765 .337255 rg
+n 42 234.8898 4 122 re f*
+.035294 .411765 .337255 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 60 330.8898 Tm (SUPPLIER NOTE) Tj T* ET
+/SupplierNote BMC
+.078431 .180392 .25098 rg
+BT /F1 12 Tf 14.4 TL ET
+BT 1 0 0 1 60 302.8898 Tm (Office supplies.) Tj T* ET
+EMC
+.078431 .180392 .25098 rg
+BT /F2 11 Tf 13.2 TL ET
+BT 1 0 0 1 42 169.8898 Tm (Payment reference) Tj T* ET
+.286275 .388235 .443137 rg
+BT /F1 10 Tf 12 TL ET
+BT 1 0 0 1 42 148.8898 Tm (INV-1001    /    Demo clearing account    /    No funds will be transferred.) Tj T* ET
+.831373 .882353 .882353 rg
+n 42 75.88976 510 1 re f*
+.286275 .388235 .443137 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 42 50.88976 Tm (ALPINE PAPER AG    /    billing@alpine-paper.example) Tj T* ET
+.286275 .388235 .443137 rg
+BT /F2 9 Tf 10.8 TL ET
+BT 1 0 0 1 529.482 50.88976 Tm (1  /  1) Tj T* ET
+ 
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000061 00000 n 
+0000000102 00000 n 
+0000000209 00000 n 
+0000000321 00000 n 
+0000000524 00000 n 
+0000000592 00000 n 
+0000000894 00000 n 
+0000000953 00000 n 
+trailer
+<<
+/ID 
+[<09d7a863c1c4694b7040edb7b3628d53><09d7a863c1c4694b7040edb7b3628d53>]
+% ReportLab generated PDF document -- digest (opensource)
+
+/Info 6 0 R
+/Root 5 0 R
+/Size 9
+>>
+startxref
+5404
+%%EOF

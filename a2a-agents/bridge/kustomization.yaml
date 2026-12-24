@@ -1,0 +1,57 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../gateway]
+patches:
+  - target: {kind: Deployment, name: invoice}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: invoice
+        labels: {app: invoice}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: agent
+                env:
+                  - {name: MODE, value: bridge}
+                  - name: GATEWAY_URL
+                    valueFrom:
+                      configMapKeyRef: {name: invoice-review-route, key: url}
+            volumes:
+              - name: auth
+                secret: {secretName: invoice-review-agent}
+  - target: {kind: Deployment, name: payment}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: BRIDGE_PORT, value: "8081"}
+      - op: replace
+        path: /spec/template/spec/containers/0/ports/0/containerPort
+        value: 8081
+  - target: {kind: Service, name: payment}
+    patch: |-
+      - op: replace
+        path: /spec/ports/0/port
+        value: 8081
+      - op: replace
+        path: /spec/ports/0/targetPort
+        value: 8081
+  - target: {kind: NetworkPolicy, name: payment-ingress}
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/ports/0/port
+        value: 8081
+  - target: {kind: NetworkPolicy, name: invoice-ingress}
+    patch: |-
+      - op: add
+        path: /spec/ingress/-
+        value:
+          from:
+            - namespaceSelector:
+                matchLabels: {kubernetes.io/metadata.name: open-webui}
+              podSelector:
+                matchLabels: {app.kubernetes.io/instance: open-webui}
+          ports:
+            - {protocol: TCP, port: 8080}

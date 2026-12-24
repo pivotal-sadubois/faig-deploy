@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+patches:
+  - target: {kind: NetworkPolicy, name: payment-ingress}
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from
+        value:
+          - namespaceSelector:
+              matchLabels: {kubernetes.io/metadata.name: fortiaigate}
+  - target: {kind: Deployment, name: invoice}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: invoice}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: agent
+                env:
+                  - {name: MODE, value: gateway}
+                  - name: GATEWAY_URL
+                    valueFrom:
+                      configMapKeyRef: {name: a2a-route, key: url}
+                  - {name: TOKEN_FILE, value: /credentials/token}
+                volumeMounts:
+                  - {name: auth, mountPath: /credentials, readOnly: true}
+            volumes:
+              - name: auth
+                secret: {secretName: a2a-auth}

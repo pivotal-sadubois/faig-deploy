@@ -1,0 +1,5 @@
+services:
+  invoice:
+    environment:
+      MODE: direct
+    networks: [approval]
