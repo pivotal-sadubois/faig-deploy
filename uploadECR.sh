@@ -1,227 +1,230 @@
 #!/bin/bash
 #===============================================================================
 # SCRIPT NAME:    uploadECR.sh
-# DESCRIPTION:    Automated ECR Upload Script (macOS-compatible) with Universal Dual Tagging
+# DESCRIPTION:    Upload and verify FortiAIgate images with build and native tags
 # AUTHOR:         Adrian Sameli / Sacha Dubois, Fortinet
 # CREATED:        2026-03-11
-# VERSION:        0.3
+# VERSION:        0.4
 #===============================================================================
 # CHANGE LOG:
 # 2026-03-11 sdubois Initial version
+# 0.4 Discover release images and verify ECR tags before copying
 # 2026-10-17 sdubois Added universal dual-tagging support for all components
 #===============================================================================
-[ -f ./functions ] && . ./functions
-[ -z "$ECR_STAGEDIR" ] && ECR_STAGEDIR=/tmp/faig_$ECR_FORTIAIGATE_TAG
+script_dir=$(cd "$(dirname "$0")" && pwd) || exit 1
+source "$script_dir/functions" || exit 1
 
+# ----------------------------------------------------------------------------------------
+# Collect Docker archives for the configured build. Older releases include Helm .tar files.
+# ----------------------------------------------------------------------------------------
+collect_images() {
+  local file name
+  build=$FAIG_BUILD
+  dir=$FAIG_SOURCE_DIR
+  [[ $build =~ ^build[0-9]+$ ]] || fail "Invalid FAIG_BUILD: $build"
+  [[ -d $dir ]] || fail "Directory not found: $dir"
+
+  shopt -s nullglob
+  files=()
+  for file in "$dir"/FAIG_*.tar; do
+    name=${file##*/}
+    [[ -f $file && ! -L $file && -s $file && -r $file ]] || fail "Invalid archive: $name"
+    [[ $name == *-"$build"-FORTINET.tar ]] || fail "Unexpected build: $name"
+    if tar -tf "$file" | grep -E '(^|/)Chart\.yaml$' >/dev/null; then
+      continue
+    fi
+    files+=("$file")
+  done
+  (( ${#files[@]} )) || fail "No FAIG image archives in $dir"
+}
+
+# Keep the image basename and tag from RepoTags. Archive component names can
+# omit product prefixes that Helm requires. Discard only the source registry/path.
+read_image() {
+  local file=$1 name=${1##*/} manifest config reference image
+
+  manifest=$(tar -xOf "$file" manifest.json)
+  reference=$(jq -er '
+    if length == 1 and (.[0].RepoTags | length) == 1 then
+      .[0].RepoTags[0] | split("/") | last
+    else error("Expected one image with one native tag") end' <<< "$manifest")
+  image=${reference%:*}
+  native=${reference##*:}
+  [[ $reference == *:* && $image =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ &&
+     $native =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || fail "Invalid image reference in $name"
+  repo="fortiaigate/$image"
+  config=$(jq -er '.[0].Config' <<< "$manifest")
+  [[ $config =~ ^(blobs/sha256/)?([a-f0-9]{64})(\.json)?$ ]] || fail "Invalid image config in $name"
+  digest="sha256:${BASH_REMATCH[2]}"
+  [[ $(tar -xOf "$file" "$config" | shasum -a 256 | awk '{print "sha256:" $1}') == "$digest" ]] ||
+    fail "Image configuration checksum mismatch in $name"
+}
+
+# ----------------------------------------------------------------------------------------
+# ECR operations. Create only missing repositories and leave unrelated tags untouched.
+# ----------------------------------------------------------------------------------------
+ecr() {
+  aws ecr "$@" --region "$ECR_REGION"
+}
+
+ensure_repository() {
+  local result
+  if ! result=$(ecr describe-repositories --repository-names "$repo" 2>&1); then
+    [[ $result == *"(RepositoryNotFoundException)"* ]] || fail "$result"
+    ecr create-repository --repository-name "$repo" >/dev/null
+  fi
+}
+
+# The image config digest identifies the image and its ordered uncompressed layers.
+# ECR's manifest digest can change when skopeo recompresses the archived layers.
+fetch_tags() {
+  local ids=("imageTag=$build")
+  if [[ $native != "$build" ]]; then
+    ids+=("imageTag=$native")
+  fi
+  response=$(ecr batch-get-image --repository-name "$repo" --image-ids "${ids[@]}")
+  jq -e 'all(.failures[]?; .failureCode == "ImageNotFound")' <<< "$response" >/dev/null ||
+    fail "$(jq -c '.failures' <<< "$response")"
+}
+
+matching_manifest() {
+  jq -r --arg tag "$1" --arg digest "$digest" '
+    .images[] | select(.imageId.imageTag == $tag)
+    | select((.imageManifest | fromjson).config.digest == $digest)
+    | .imageManifest' <<< "$response"
+}
+
+# Reuse a matching manifest in ECR to repair a missing or stale alias without copying layers.
+apply_tag() {
+  printf '%s' "$2" > "$work/manifest.json"
+  ecr put-image --repository-name "$repo" --image-tag "$1" \
+    --image-manifest "file://$work/manifest.json" >/dev/null
+}
+
+transfer_image() {
+  local file=$1 repo native digest response primary alias
+  read_image "$file"
+  ensure_repository
+  fetch_tags
+  primary=$(matching_manifest "$build")
+  alias=$(matching_manifest "$native")
+  if [[ -n $primary && -n $alias ]]; then
+    return 10
+  fi
+
+  if [[ -z $primary && -n $alias ]]; then
+    apply_tag "$build" "$alias"
+  elif [[ -z $primary ]]; then
+    skopeo copy --quiet "docker-archive:$file" "docker://$registry/$repo:$build"
+    fetch_tags
+    primary=$(matching_manifest "$build")
+    [[ -n $primary ]] || fail "Build tag verification failed for $repo:$build"
+  fi
+  if [[ $native != "$build" && -z $alias ]]; then
+    apply_tag "$native" "$primary"
+  fi
+
+  fetch_tags
+  primary=$(matching_manifest "$build")
+  alias=$(matching_manifest "$native")
+  [[ -n $primary && -n $alias ]] || fail "Tag verification failed for $repo ($build, $native)"
+}
+
+# Replace deployment state only after the full release has been verified.
+save_ecr_state() {
+  local tmp
+  tmp=$(mktemp "$HOME/.faig/ecr-upload.stat.XXXXXX")
+  {
+    printf 'export ECR_FORTIAIGATE_REPOSITORY=%q\n' "$registry"
+    printf 'export FAIG_BUILD=%q\n' "$build"
+    printf 'export FAIG_SOURCE_DIR=%q\n' "$dir"
+    printf 'export ECR_REGION=%q\n' "$ECR_REGION"
+  } > "$tmp"
+  mv "$tmp" "$HOME/.faig/ecr-upload.stat"
+}
+
+# ----------------------------------------------------------------------------------------
+# Manage the same FortiAIGate repository namespace used by the uploader.
+# ----------------------------------------------------------------------------------------
+usage() {
+  cat <<EOF
+Usage: ${0##*/} OPTION
+
+  --upload   Upload or verify the configured release
+  --dry-run  Preview local images and tags offline
+  --list     List fortiaigate/ repositories in ECR_REGION
+  --delete   Confirm deletion of the listed repositories and all their tags
+EOF
+}
+
+delete_repository() {
+  ecr delete-repository --repository-name "$1" --force >/dev/null
+}
+
+manage_repositories() {
+  local targets
+  targets=$(ecr describe-repositories --output json |
+    jq -r '.repositories[].repositoryName | select(startswith("fortiaigate/"))' | sort)
+  manageReleaseTargets "$1" "ECR repositories in $ECR_REGION (all builds)" "$targets" delete_repository
+}
+
+# ------------------------------------------------------------------------------------------
+# Main
+# ----------------------------------------------------------------------------------------
 echo ""
 echo "uploadECR.sh - Upload FortiAIgate Images to ECR"
 echo "by Adrian Sameli / Sacha Dubois, Fortinet"
 messageLine
 
-get_ecr_repo() {
-  case "$1" in
-    api) echo "fortiaigate/api" ;;
-    faig-models) echo "fortiaigate/faig-models" ;;
-    guardrail-scanner) echo "fortiaigate/guardrail-scanner" ;;
-    guardrail) echo "fortiaigate/guardrail" ;;
-    llm-gateway) echo "fortiaigate/llm-gateway" ;;
-    core) echo "fortiaigate/core" ;;
-    vllm-server) echo "fortiaigate/vllm-server" ;;
-    custom-triton) echo "fortiaigate/custom-triton" ;;
-    license_manager) echo "fortiaigate/license_manager" ;;
-    logd) echo "fortiaigate/logd" ;;
-    scanner) echo "fortiaigate/scanner" ;;
-    triton-models) echo "fortiaigate/triton-models" ;;
-    webui) echo "fortiaigate/webui" ;;
-    *) echo "" ;;
-  esac
-}
+[[ $# -le 1 ]] || { usage >&2; exit 2; }
+action=${1:---help}
+set -o pipefail
+case "$action" in
+  -h|--help) usage; exit 0 ;;
+  --upload|--dry-run)
+    checkLocalConfig upload-ecr || exit 1
+    collect_images ;;
+  --list|--delete)
+    checkLocalConfig ecr || exit 1
+    if [[ $action == --delete && ! -f "$HOME/.faig/ecr-upload.stat" ]]; then
+      fail "Missing ~/.faig/ecr-upload.stat. Run ./uploadECR.sh --upload first."
+    fi ;;
+  *) usage >&2; exit 2 ;;
+esac
 
-# Map every component name to its original native release tag
-get_component_native_tag() {
-  case "$1" in
-    api) echo "v8.0.2-build0055" ;; # Adjust if your release tar version differs, or map accordingly
-    faig-models) echo "0.0.5-s1" ;;
-    guardrail-scanner) echo "v8.0.2-build0055" ;;
-    guardrail) echo "v8.0.2-build0055" ;;
-    llm-gateway) echo "v8.0.2-build0055" ;;
-    core) echo "v8.0.2-build0055" ;;
-    vllm-server) echo "0.28.0-rpt-s1" ;;
-    custom-triton) echo "25.11-onnx-trt-agt-rpt-s1" ;;
-    license_manager) echo "v8.0.2-build0055" ;;
-    logd) echo "v8.0.2-build0055" ;;
-    scanner) echo "v8.0.2-build0055" ;;
-    triton-models) echo "v8.0.2-build0055" ;;
-    webui) echo "v8.0.2-build0055" ;;
-    *) echo "" ;;
-  esac
-}
+if [[ $action == --dry-run ]]; then
+  set -e
+  messageTitle "FAIG ($build) Images from $dir"
+  for file in "${files[@]}"; do
+    read_image "$file"
+    printf ' ▪ %-36s %s  %s\n' "$repo" "$build" "$native"
+  done
+  exit 0
+fi
 
-checkLocalConfig 
 verifyOrLoginSSO
-verifyCLIutils registry
-verifyAWScredentials
-
-# ----------------------------------------------------------------------------------------
-# Cleaning up ECR Repository - deleting old tags except build0055
-# ----------------------------------------------------------------------------------------
-tags=$(getImageTags | sort | uniq -c | awk '{ print $2 }')
-if [ "$tags" != "" ]; then 
-  messageTitle "Cleaning up old FortiAIgate Images from the ECR Repository"
-  for tag in $tags; do
-    [ "$tag" == "$ECR_FORTIAIGATE_TAG" ] && continue
-    deleteImagebyTag $tag
-  done
-fi
-
-skopeo --version >/dev/null 2>&1; ret=$?
-if [ $ret -ne 0 ]; then
-  echo "ERROR: skopeo not installed"
-  echo "       => brew install skopeo"
-  exit 1
-fi
-
-AWS_ACCOUNT_ID=$(aws sts get-caller-identity | jq -r '.Account')
-ECR_FORTIAIGATE_REPOSITORY="${AWS_ACCOUNT_ID}.dkr.ecr.${ECR_REGION}.amazonaws.com"
-SKIP_COMPONENTS=("helm_chart" "helm-chart")
-
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
-ok()   { echo -e "${GREEN}✓${NC} $*"; }
-warn() { echo -e "${YELLOW}⚠${NC} $*"; }
-fail() { echo -e "${RED}✗${NC} $*"; }
-info() { echo -e "${CYAN}→${NC} $*"; }
-
-if [[ ! -d "$ECR_FORTIAIGATE_SOURCE_DIR" ]]; then
-  fail "Directory not found: $ECR_FORTIAIGATE_SOURCE_DIR"; exit 1
-fi
-
-ECR_FORTIAIGATE_TAR_FILES=( "$ECR_FORTIAIGATE_SOURCE_DIR"/FAIG_*.tar )
-if [[ ${#ECR_FORTIAIGATE_TAR_FILES[@]} -eq 0 || ! -f "${ECR_FORTIAIGATE_TAR_FILES[0]}" ]]; then
-  fail "No FAIG_*.tar files found in $ECR_FORTIAIGATE_SOURCE_DIR"; exit 1
-fi
-
-echo ""
-echo "═══════════════════════════════════════════════════════════════"
-echo " FortiAIGate ECR Upload (Universal Dual-Tagging)"
-echo "═══════════════════════════════════════════════════════════════"
-echo " TAR directory : $ECR_FORTIAIGATE_SOURCE_DIR"
-echo " Primary tag   : $ECR_FORTIAIGATE_TAG"
-echo " ECR registry  : $ECR_FORTIAIGATE_REPOSITORY"
-echo " AWS region    : $ECR_REGION"
-echo " TAR files     : ${#ECR_FORTIAIGATE_TAR_FILES[@]} found"
-echo "═══════════════════════════════════════════════════════════════"
-echo ""
-
-info "Logging in to ECR with skopeo …"
-aws ecr get-login-password --region "$ECR_REGION" | \
-skopeo login --username AWS \
-  --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${ECR_REGION}.amazonaws.com"; ret=$?
-if [ $ret -ne 0 ]; then
-  fail "ECR login failed"
-  exit 1
+if [[ $action == --upload ]]; then
+  verifyCLIutils registry
 else
-  ok "ECR login successful"
+  verifyCLIutils remote
 fi
-echo ""
+verifyAWScredentials
+[[ $AWS_ACCOUNT =~ ^[0-9]{12}$ ]] || fail "Could not verify AWS account"
 
-TOTAL=0; SUCCESS=0; SKIPPED=0; FAILED=0
-
-for TAR_PATH in "${ECR_FORTIAIGATE_TAR_FILES[@]}"; do
-  TOTAL=$((TOTAL + 1))
-  TAR_FILE=$(basename "$TAR_PATH")
-  COMPONENT=$(echo "$TAR_FILE" | sed -E 's/^FAIG_//; s/-V[0-9]+\.[0-9]+\.[0-9]+-build[0-9]+-FORTINET\.tar$//')
-
-  SKIP=false
-  for S in "${SKIP_COMPONENTS[@]}"; do
-    if [[ "$COMPONENT" == "$S" ]]; then
-      SKIP=true
-      break
-    fi
-  done
-  if $SKIP; then
-    warn "SKIP  $TAR_FILE  (not a Docker image – Helm chart archive)"
-    SKIPPED=$((SKIPPED + 1))
-    continue
-  fi
-
-  ECR_REPO="$(get_ecr_repo "$COMPONENT")"
-  if [[ -z "$ECR_REPO" ]]; then
-    fail "UNKNOWN component '$COMPONENT' from $TAR_FILE – add it to get_ecr_repo()"
-    FAILED=$((FAILED + 1))
-    continue
-  fi
-
-  echo "───────────────────────────────────────────────────────────"
-  info "Processing: $TAR_FILE"
-  info "Component:  $COMPONENT → $ECR_REPO"
-
-  aws ecr describe-repositories --repository-names "$ECR_REPO" \
-    --region "$ECR_REGION" >/dev/null 2>&1 \
-  || {
-    info "Creating ECR repository: $ECR_REPO"
-    aws ecr create-repository --repository-name "$ECR_REPO" \
-      --region "$ECR_REGION" >/dev/null
-  }
-
-  ECR_IMAGE_TAG="${ECR_FORTIAIGATE_REPOSITORY}/${ECR_REPO}:${ECR_FORTIAIGATE_TAG}"
-  info "Uploading TAR to ECR (Primary Tag) → $ECR_IMAGE_TAG"
-
-  if skopeo copy \
-      "docker-archive:${TAR_PATH}" \
-      "docker://${ECR_IMAGE_TAG}" \
-      >/tmp/error.log 2>&1
-  then
-    ok "Pushed primary tag: $ECR_IMAGE_TAG"
-
-    # Push the native release tag alias for every component
-    NATIVE_TAG="$(get_component_native_tag "$COMPONENT")"
-    if [[ -n "$NATIVE_TAG" ]]; then
-      NATIVE_IMAGE_TAG="${ECR_FORTIAIGATE_REPOSITORY}/${ECR_REPO}:${NATIVE_TAG}"
-      info "Applying native release tag alias → $NATIVE_IMAGE_TAG"
-      
-      if skopeo copy \
-          "docker://${ECR_IMAGE_TAG}" \
-          "docker://${NATIVE_IMAGE_TAG}" \
-          >>/tmp/error.log 2>&1
-      then
-        ok "Pushed native tag: $NATIVE_IMAGE_TAG"
-      else
-        warn "Failed to push native tag $NATIVE_IMAGE_TAG"
-      fi
-    fi
-
-    SUCCESS=$((SUCCESS + 1))
-  else
-    fail "Push failed for $ECR_IMAGE_TAG"
-    logMessages /tmp/error.log
-    FAILED=$((FAILED + 1))
-  fi
-  echo ""
-done
-
-echo "═══════════════════════════════════════════════════════════════"
-echo " Upload Summary"
-echo "═══════════════════════════════════════════════════════════════"
-echo " Total TAR files : $TOTAL"
-echo -e " ${GREEN}Pushed OK${NC}       : $SUCCESS"
-echo -e " ${YELLOW}Skipped${NC}         : $SKIPPED"
-echo -e " ${RED}Failed${NC}          : $FAILED"
-echo "═══════════════════════════════════════════════════════════════"
-
-if [[ $FAILED -gt 0 ]]; then
-  echo ""
-  fail "Some uploads failed. Check output above."
-  exit 1
+set -e
+umask 077
+export AWS_PROFILE AWS_DEFAULT_OUTPUT=json AWS_PAGER=""
+if [[ $action != --upload ]]; then
+  manage_repositories "$action"
+  exit 0
 fi
 
-echo ""
-ok "All images uploaded to ECR with dual tags (build0055 + original native tags)"
+registry="$AWS_ACCOUNT.dkr.ecr.$ECR_REGION.amazonaws.com"
+ecr get-login-password | skopeo login --username AWS --password-stdin "$registry" >/dev/null
 
-echo " ▪  Write ECR configuration to state file (\$HOME/.faig/ecr-upload.stat)"
-echo "export ECR_FORTIAIGATE_REPOSITORY=$ECR_FORTIAIGATE_REPOSITORY"       >  $HOME/.faig/ecr-upload.stat
-echo "export ECR_FORTIAIGATE_TAG=$ECR_FORTIAIGATE_TAG"                     >> $HOME/.faig/ecr-upload.stat
-echo "export ECR_FORTIAIGATE_SOURCE_DIR=$ECR_FORTIAIGATE_SOURCE_DIR"       >> $HOME/.faig/ecr-upload.stat
-echo "export ECR_REGION=$ECR_REGION"                                       >> $HOME/.faig/ecr-upload.stat
-
-exit
-
+messageTitle "AWS ECR Registry Settings"
+echo " ▪ ECR Registry .......: $registry"
+echo " ▪ ECR Region .........: $ECR_REGION"
+echo " ▪ ECR Build Tag ......: $build"
+run_uploads transfer_image "Uploading FAIG ($build) Images from $dir" "${files[@]}"
+save_ecr_state
