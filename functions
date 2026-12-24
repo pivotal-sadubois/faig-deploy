@@ -13,123 +13,123 @@ DEBUG=0
 [ -f /usr/bin/batcat ] && alias cat='/usr/bin/batcat -p'
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: checkLocalConfig
-# Function Purpose ...: Verify Installed CLI Utilities for Mac
+# Create a private starter file only on first use. Never replace an existing config.
 # ------------------------------------------------------------------------------------------
-# Argument ($1) ......: none
-# Dependancies: ......: messageLine()
+createLocalConfig() (
+  umask 077
+  set -C
+  mkdir -p "$HOME/.faig/licenses" || return 1
+  cat > "$HOME/.faig/config" <<'CONFIG'
+# AWS CLI SSO profile
+AWS_PROFILE=''
+
+# Release used by both uploaders and installers (for example build0082)
+FAIG_BUILD=''
+FAIG_SOURCE_DIR="$HOME/Documents/FAIG/$FAIG_BUILD"
+
+# S3 upload and Docker Compose
+S3_REGION=''
+S3_BUCKET_NAME=''
+
+# ECR upload and EKS
+ECR_REGION=''
+EKS_CLUSTER_NAME=''
+EFS_STORAGE_CLASS='efs-sc-faig'
+
+# Public DNS and first administrator for both deployments
+ROUTE53_DNS_UPDATES=true
+ROUTE53_REGION=''
+ROUTE53_HOSTED_ZONE_ID=''
+ROUTE53_DOMAIN=''
+FAIG_DEMO_ADMIN=''
+FAIG_DEMO_PASSWORD=''
+FAIG_LICENSE_DIR="$HOME/.faig/licenses"
+
+# Optional overrides
+# FAIG_GPU_REGIONS="eu-north-1 eu-central-1"
+# FAIG_SSH_KEY="$HOME/.ssh/id_ed25519"
+# FAIG_OPERATOR_CIDR="192.0.2.1/32"
+# FAIG_ORGANIZATION="Fortidemo"
+
+# Required only for --deploy_payment_demo
+BEDROCK_ACCESS_KEY_ID=''
+BEDROCK_SECRET_ACCESS_KEY=''
+CONFIG
+)
+
 # ------------------------------------------------------------------------------------------
-# Return Value .......: none
+# Validate the selected operation before login. Report all missing names without values.
 # ------------------------------------------------------------------------------------------
 checkLocalConfig() {
-  local missing_variables=0
-  [ ! -d $HOME/.faig ] && mkdir -p $HOME/.faig
-  [ -f $HOME/.faig/config ] && . $HOME/.faig/config
+  local operation=$1 option=${2:-} config="$HOME/.faig/config"
+  local setting value strict=false
+  local -a required=(AWS_PROFILE) missing=()
 
-  # Get AWS Region from Cluster Config
-  #export AWS_REGION=$(egrep "region:" files/$EKS_CONFIG | awk '{ print $NF }')
+  case "$operation" in
+    ecr)        required+=(ECR_REGION) ;;
+    upload-ecr) required+=(ECR_REGION FAIG_BUILD FAIG_SOURCE_DIR) ;;
+    s3|upload-s3) required+=(S3_REGION FAIG_BUILD)
+                [[ $operation != upload-s3 ]] || required+=(FAIG_SOURCE_DIR)
+                [[ $option == --bucket ]] || required+=(S3_BUCKET_NAME) ;;
+    compose|eks)
+      required+=(FAIG_BUILD ROUTE53_REGION ROUTE53_HOSTED_ZONE_ID ROUTE53_DOMAIN
+                 ROUTE53_DNS_UPDATES FAIG_DEMO_ADMIN FAIG_DEMO_PASSWORD)
+      if [[ $operation == compose ]]; then
+        required+=(S3_REGION S3_BUCKET_NAME)
+      else
+        required+=(ECR_REGION FAIG_SOURCE_DIR EKS_CLUSTER_NAME)
+      fi
+      if [[ $option == true ]]; then
+        required+=(BEDROCK_ACCESS_KEY_ID BEDROCK_SECRET_ACCESS_KEY)
+      fi ;;
+    destroy-compose) required+=(ROUTE53_DOMAIN ROUTE53_REGION) ;;
+    delete-eks) ;;  # Cluster and region come from deploy.stat
+    *) fail "Unknown configuration check: $operation" ;;
+  esac
 
-  # Set Default Variables
-  [ -z "$ECR_STAGEDIR" ] && ECR_STAGEDIR=/tmp/faig_$ECR_FORTIAIGATE_TAG
-#  [ -z "$FAIG_LICENSE_DIR" ] && FAIG_LICENSE_DIR=$HOME/.faig/licenses
-  [ -z "$EKS_ODMD_NG_NODES" ] && EKS_ODMD_NG_NODES=1
-  [ -z "$EKS_SPOT_NG_NODES" ] && EKS_SPOT_NG_NODES=1
+  if [[ ! -e $config ]]; then
+    createLocalConfig || fail "Cannot create $config"
+    echo " ▪ Created private configuration: $config"
+  fi
+  [[ -f $config && -r $config ]] || fail "Cannot read $config"
+  # Do not let stale shell exports silently select another account or region.
+  unset "${required[@]}" AWS_REGION AWS_DEFAULT_REGION
+  [[ $- == *u* ]] && strict=true
+  set +u
+  source "$config" || fail "Cannot load $config. Check the Bash syntax."
+  if $strict; then set -u; fi
+  unset AWS_REGION AWS_DEFAULT_REGION
 
-  if [ -z "$EKS_CLUSTER_NAME" -o -z "$AWS_PROFILE" -o -z "$AWS_REGION" -o -z "$FAIG_LICENSE_DIR" -o -z "$ECR_FORTIAIGATE_TAG" -o \
-       -z "$ECR_FORTIAIGATE_SOURCE_DIR" -o -z "$ECR_REGION" ]; then
-    missing_variables=1
-    echo ""
-    echo "  MISSING ENVIRONMENT-VARIABES          DESCRIPTION        "
-    echo "  -------------------------------------------------------------------------------------------------------------------------------------------------------"
-
-    if [ "${FAIG_LICENSE_DIR}" == "" ]; then
-      echo "  FAIG_LICENSE_DIR                      (required) EKS Cluster Name"
-      echo "                                                   => ie. FAIG_LICENSE_DIR=$HOME/.faig/licenses"
+  if [[ $operation == upload-s3 || $operation == s3 ]]; then
+    S3_BUCKET_NAME=${S3_BUCKET_NAME:-${S3_BUCKET:-}}
+  fi
+  for setting in "${required[@]}"; do
+    value=${!setting:-}
+    if [[ $setting == ROUTE53_DNS_UPDATES ]]; then
+      [[ $value == true ]] || missing+=("ROUTE53_DNS_UPDATES=true")
+    elif [[ ! $value =~ [^[:space:]] ]]; then
+      missing+=("$setting")
     fi
-
-    if [ "${AWS_PROFILE}" == "" ]; then
-      echo "  AWS_PROFILE                           (required) AWS IAM Profile"
-      echo "                                                   => ie. AdministratorAccess-149536468416"
-    fi
-
-    if [ "${AWS_REGION}" == "" ]; then
-      echo "  AWS_REGION                            (required) AWS Region with Spot Instances"
-      echo "                                                   => ie. eu-north-1"
-    fi
-
-    if [ "${ECR_FORTIAIGATE_TAG}" == "" ]; then
-      echo "  ECR_FORTIAIGATE_TAG                   (required) FortiAIgate Repository Tag"
-      echo "                                                   => ie. build0020"
-    fi
-
-    if [ "${ECR_FORTIAIGATE_SOURCE_DIR}" == "" ]; then
-      echo "  ECR_FORTIAIGATE_SOURCE_DIR            (required) AWS Region with Spot Instances"
-      echo "                                                   => default: \$HOME/Downloads/FAIG/$ECR_FORTIAIGATE_TAG"
-    fi
-
-    if [ "${ECR_REGION}" == "" ]; then
-      echo "  ECR_REGION                            (required) AWS Region for ECR Repository"
-      echo "                                                   => ie. eu-north-1"
-    fi
+  done
+  if (( ${#missing[@]} )); then
+    echo "ERROR: Set or uncomment the following variables in ~/.faig/config before continuing." >&2
+    printf ' ▪ %s\n' "${missing[@]}" >&2
+    return 1
   fi
 
-  if [ "$ROUTE53_DNS_UPDATES" == "true" -o "$ROUTE53_DNS_UPDATES" == "True" -o "$ROUTE53_DNS_UPDATES" == "TRUE" ]; then 
-    if [ -z "$ROUTE53_HOSTED_ZONE_ID" -o -z "$ROUTE53_DOMAIN" -o -z "$ROUTE53_REGION" ]; then
-      local missing_variables=1
-      echo ""
-      echo "  MISSING ENVIRONMENT-VARIABES          DESCRIPTION        "
-      echo "  -------------------------------------------------------------------------------------------------------------------------------------------------------"
-    
-      if [ -z "${ROUTE53_HOSTED_ZONE_ID}" ]; then
-        echo "  ROUTE53_HOSTED_ZONE_ID                 (required) AWS Route54 ZoneID"
-      fi
-
-      if [ -z "${ROUTE53_DOMAIN}" ]; then
-        echo "  ROUTE53_DOMAIN                         (required) AWS Domain Name"
-        echo "                                                   => ie. fortiaigate.fortidemo.ch"
-      fi
-
-      if [ -z "${ROUTE53_REGION}" ]; then
-        echo "  ROUTE53_REGION                         (required) AWS Route53 Region"
-        echo "                                                   => ie. eu-north-1"
-      fi
-    fi
-  fi
-
-  if [ ! -f $HOME/.faig/config ]; then
-    echo "export AWS_REGION=\"\""                              >  $HOME/.faig/config
-    echo "EKS_CLUSTER_NAME=\"\""                               >> $HOME/.faig/config
-    echo "EKS_ODMD_NG_NODES=1\"\""                             >> $HOME/.faig/config
-    echo "EKS_SPOT_NG_NODES=3\"\""                             >> $HOME/.faig/config
-    echo ""                                                    >> $HOME/.faig/config
-    echo "# AWS Access Credentials"                            >> $HOME/.faig/config
-    echo "AWS_PROFILE=\"\""                                    >> $HOME/.faig/config
-    echo ""                                                    >> $HOME/.faig/config
-    echo "# AWS Rout54 Access Credentials"                     >> $HOME/.faig/config
-    echo "ROUTE53_DNS_UPDATES=\"false\""                        >> $HOME/.faig/config
-    echo "ROUTE53_REGION=\"\""                                  >> $HOME/.faig/config
-    echo "ROUTE53_ACCESS_KEY_ID=\"\""                           >> $HOME/.faig/config
-    echo "ROUTE53_SECRET_ACCESS_KEY=\"\""                       >> $HOME/.faig/config
-    echo "ROUTE53_HOSTED_ZONE_ID=\"\""                          >> $HOME/.faig/config
-    echo "ROUTE53_DOMAIN=\"\""                                  >> $HOME/.faig/config
-    echo ""                                                    >> $HOME/.faig/config
-    echo "# FortiAiGate (FAIG) Configuration"                  >> $HOME/.faig/config
-    echo "FAIG_LICENSE_DIR=\"\$HOME/.faid/licenses\""          >> $HOME/.faig/config
-    echo ""                                                    >> $HOME/.faig/config
-    echo "# AWS RCR Repository Configuration"                  >> $HOME/.faig/config
-    echo "ECR_FORTIAIGATE_SOURCE_DIR=\"\""                     >> $HOME/.faig/config
-    echo "ECR_FORTIAIGATE_TAG=\"\""                            >> $HOME/.faig/config
-    echo "ECR_REGION=\"\""                                     >> $HOME/.faig/config
-    echo "ECR_STAGEDIR=\"/tmp/faig_$ECR_FORTIAIGATE_TAG\""     >> $HOME/.faig/config
-  fi
-
-  if [ ${missing_variables} -eq 1 ]; then
-    echo "  -------------------------------------------------------------------------------------------------------------------------------------------------------"
-    echo "  IMPORTANT: Please set the missing environment variables in the configuration file \$HOME/.faig/config"
-    echo "  -------------------------------------------------------------------------------------------------------------------------------------------------------"
-    exit 1
-  fi 
-} 
+  # Regional defaults for STS and CLI calls made before GPU placement.
+  export AWS_PROFILE
+  case "$operation" in
+    upload-ecr|ecr) export AWS_DEFAULT_REGION="$ECR_REGION" ;;
+    s3|upload-s3|compose) export AWS_DEFAULT_REGION="$S3_REGION" ;;
+    destroy-compose) export AWS_DEFAULT_REGION="$ROUTE53_REGION" ;;
+    eks)
+      export AWS_DEFAULT_REGION="$ECR_REGION"
+      ECR_STAGEDIR=${ECR_STAGEDIR:-/tmp/faig_$FAIG_BUILD}
+      EFS_STORAGE_CLASS=${EFS_STORAGE_CLASS:-efs-sc-faig} ;;
+  esac
+  FAIG_LICENSE_DIR=${FAIG_LICENSE_DIR:-$HOME/.faig/licenses}
+}
 
 # ------------------------------------------------------------------------------------------
 # Function Name ......: logMessages
@@ -164,45 +164,30 @@ messageLine() {
 }
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: verifyCLIutils
-# Function Purpose ...: Verify Installed CLI Utilities for Mac
-# ------------------------------------------------------------------------------------------
-# Argument ($1) ......: none
-# Dependancies: ......: 
-#                     : 
-# ------------------------------------------------------------------------------------------
-# Return Value .......: none
+# Verify common AWS tools, then check only the utilities for the selected operation.
 # ------------------------------------------------------------------------------------------
 verifyCLIutils() {
-  MODE="$1"
+  local MODE=${1:-} version tool
 
   messageTitle "Verify Installed CLI Utilities"
-  aws --version > /dev/null 2>&1; awscli=$?
-  if [ $awscli -eq 0 ]; then
-    echo " ▪ AWS CLI ............: $(aws --version | head -1)"
-  else
-    echo "ERROR: EKS CLI not installed"
-    echo "       => brew install awscli"
+  version=$(aws --version 2>&1) || fail "AWS CLI not installed or unavailable"
+  echo " ▪ AWS CLI ............: $version"
+  version=$(jq --version) || fail "JQ not installed or unavailable"
+  echo " ▪ JQ .................: $version"
+
+  # Listing and deleting remote releases only require AWS CLI and jq.
+  [[ $MODE != remote ]] || return 0
+
+  # The S3 uploader verifies archive checksums directly, without a registry or cluster.
+  if [[ $MODE == s3 ]]; then
+    for tool in openssl xxd; do
+      command -v "$tool" >/dev/null || fail "Missing utility: $tool"
+    done
+    return 0
   fi
 
-  eksctl version > /dev/null 2>&1; ekscli=$?
-  if [ $ekscli -eq 0 ]; then
-    echo " ▪ EKS CLI ............: $(eksctl version | head -1)"
-  else
-    echo "ERROR: EKS CLI not installed"
-    echo "       => brew tap weaveworks/tap"
-    echo "       => brew install weaveworks/tap/eksctl"
-    exit
-  fi
-
-  jq --version > /dev/null 2>&1; jqcli=$?
-  if [ $ekscli -eq 0 ]; then
-    echo " ▪ JQ .................: $(jq --version | head -1)"
-  else
-    echo "ERROR: JQ Utility not installed"
-    echo "       => brew install jq"
-    exit
-  fi
+  version=$(eksctl version) || fail "EKS CLI not installed or unavailable"
+  echo " ▪ EKS CLI ............: $version"
 
   if [ "$MODE" == "deploy" ]; then 
     kubectl version --client >/dev/null 2>&1; ret=$?
@@ -257,106 +242,22 @@ messageTitle() {
 }
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: verifyAWScredentials
-# Function Purpose ...: Verify Installed CLI Utilities for Mac
-# ------------------------------------------------------------------------------------------
-# Argument ($1) ......: none
-# Dependancies: ......:
-#                     :
-# ------------------------------------------------------------------------------------------
-# Return Value .......: none
+# Verify the selected profile once. Never print credential values on failure.
 # ------------------------------------------------------------------------------------------
 verifyAWScredentials() {
-  aws sts get-caller-identity > /dev/null 2>&1; ret=$?
-  if [ $ret -ne 0 ]; then
-    echo "ERROR: Invalid Credentials or credentials have expired"
-    echo "       AWS_ACCESS_KEY_ID:     $AWS_ACCESS_KEY_ID"
-    echo "       AWS_SECRET_ACCESS_KEY: $AWS_SECRET_ACCESS_KEY"
-    echo "       AWS_SESSION_TOKEN:     $AWS_SESSION_TOKEN"
-    echo ""
-    echo "Renew the Credentials at the following webpage"
-    echo "  => https://aws-sso.corp.fortinet.com/"
+  local identity
+  identity=$(aws sts get-caller-identity --profile "$AWS_PROFILE" --region "$AWS_DEFAULT_REGION" \
+    --output json) || fail "Cannot verify AWS credentials for $AWS_PROFILE"
+  AWS_USERID=$(jq -er .UserId <<< "$identity") || fail "Missing AWS user ID"
+  AWS_ACCOUNT=$(jq -er .Account <<< "$identity") || fail "Missing AWS account"
+  AWS_ARN=$(jq -er .Arn <<< "$identity") || fail "Missing AWS ARN"
 
-    exit 
-  else 
-    AWS_USERID=$(aws sts get-caller-identity | jq -r '.UserId') AWS_ACCOUNT=$(aws sts get-caller-identity | jq -r '.Account')
-    AWS_ARN=$(aws sts get-caller-identity | jq -r '.Arn')
-    
-    messageTitle "AWS Credentials Access verified"
-    echo " ▪ AWS User ID ........: $AWS_USERID"
-    echo " ▪ AWS Account ........: $AWS_ACCOUNT"
-    echo " ▪ AWS ARN ............: $AWS_ARN"
-    echo " ▪ AWS REGION .........: $AWS_REGION"
-  fi
+  messageTitle "AWS Credentials Access verified"
+  echo " ▪ AWS User ID ........: $AWS_USERID"
+  echo " ▪ AWS Account ........: $AWS_ACCOUNT"
+  echo " ▪ AWS ARN ............: $AWS_ARN"
+  echo " ▪ STS Region .........: $AWS_DEFAULT_REGION"
 }
-
-# ------------------------------------------------------------------------------------------
-# Function Name ......: verifyAWSRoute53credentials
-# Function Purpose ...: Verify Installed CLI Utilities for Mac
-# ------------------------------------------------------------------------------------------
-# Argument ($1) ......: none
-# Dependancies: ......:
-#                     :
-# ------------------------------------------------------------------------------------------
-# Return Value .......: none
-# ------------------------------------------------------------------------------------------
-verifyAWSRoute53credentials() {
-  # --------------------------------------------------------------------------------------
-  # Switch to Route53 account and create validation CNAME
-  # --------------------------------------------------------------------------------------
-  aws sts get-caller-identity > /dev/null 2>&1; ret=$?
-  if [ $ret -ne 0 ]; then
-    echo "XXX1 ERROR: Invalid Credentials or credentials have expired"
-    echo "       AWS_ACCESS_KEY_ID:     $AWS_ACCESS_KEY_ID"
-    echo "       AWS_SECRET_ACCESS_KEY: $AWS_SECRET_ACCESS_KEY"
-    echo ""
-
-    exit 
-  else
-    AWS_USERID=$(aws sts get-caller-identity | jq -r '.UserId') AWS_ACCOUNT=$(aws sts get-caller-identity | jq -r '.Account')
-    AWS_ARN=$(aws sts get-caller-identity | jq -r '.Arn')
-    
-    messageTitle "AWS Route53 Credentials Access verified"
-    echo " ▪ AWS User ID ........: $AWS_USERID"
-    echo " ▪ AWS Account ........: $AWS_ACCOUNT"
-    echo " ▪ AWS ARN ............: $AWS_ARN"
-    echo " ▪ AWS REGION .........: $AWS_REGION"
-  fi
-}
-
-# ------------------------------------------------------------------------------------------
-# Function Name ......: verifySpotPlacementScrores
-# Function Purpose ...: Verify Spot Placement Scores
-# ------------------------------------------------------------------------------------------
-# Argument ($1) ......: AWS_REGION
-# Dependancies: ......: 
-#                     :
-# ------------------------------------------------------------------------------------------
-# Return Value .......: Placement Score (1, 2 or 3)
-# ------------------------------------------------------------------------------------------
-verifySpotPlacementScrores() {
-  REGION="$1"
-
-  aws ec2 get-spot-placement-scores \
-      --target-capacity 1 \
-      --single-availability-zone \
-      --instance-types g5.2xlarge g5.4xlarge --no-cli-pager > /tmp/tempfile.json
-
-  if [ "$REGION" == "" ]; then 
-    cat /tmp/tempfile.json
-  else
-    avz=$(jq -r --arg key "$REGION" '[.SpotPlacementScores[] | select(.Region == $key) | .AvailabilityZoneId] | join(" ")' /tmp/tempfile.json)
-
-    score=0
-    for n in $avz; do
-      scr=$(jq -r --arg reg "$REGION" --arg avz "$n" '.SpotPlacementScores[] | select(.Region == $reg and .AvailabilityZoneId == $avz).Score' /tmp/tempfile.json)
-      let score=score+scr
-    done
-
-    echo "$score"
-  fi
-}
-
 
 # ------------------------------------------------------------------------------------------
 # Function Name ......: checkNodeAvailability
@@ -367,9 +268,13 @@ verifySpotPlacementScrores() {
 # ------------------------------------------------------------------------------------------
 # Return Value .......: 
 # ------------------------------------------------------------------------------------------
+gpuSearchRegions() {
+  echo "${FAIG_GPU_REGIONS:-eu-north-1 eu-south-2 eu-central-1 us-east-1 us-east-2 us-west-2}"
+}
+
 checkNodeAvailability() {
-  eks_region=$1
-  eks_instance=$2
+  local eks_region=$1
+  local eks_instance=$2
 
   aws ec2 describe-instance-type-offerings \
     --profile "$AWS_PROFILE" \
@@ -381,94 +286,81 @@ checkNodeAvailability() {
 }
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: multiRegionodeReservation
-# Function Purpose ...: Search Multi Regions for a Node Reservation
+# Function Name ......: searchGPUReservation
+# Function Purpose ...: Search enabled regions and try each offered AZ for EKS or Compose.
+#                       Compose provides its own AMI and recovery hooks, never EKS state.
 # ------------------------------------------------------------------------------------------
-# Argument ($1) ......: EKS_REGION
-# Argument ($2) ......: EKS_AZ
-# Argument ($3) ......: EKS_INSTANCE_TYPE
-# Return Value .......: Reservation ID on success, empty on failure
-# ------------------------------------------------------------------------------------------
-multiRegionodeReservation() {
-  #local EKS_REGION_LIST="eu-south-2 eu-central-1 eu-north-1 us-east-1 us-east-2 us-west-2"
-  local EKS_REGION_LIST="eu-north-1 eu-south-2 eu-central-1 us-east-1 us-east-2 us-west-2"
-  local EKS_INSTANCE_LIST="g6e.2xlarge g6e.4xlarge"
-
+searchGPUReservation() {
+  local platform=$1 region instance az zones enabled existing result
+  shift
   reservation_id=""
-  for region in $EKS_REGION_LIST; do
+  for region in $(gpuSearchRegions); do
     messageTitle "Search for Available GPU Nodes in region: $region"
-   
-    # Verify if the region is enabled in your AWS account
-    stt=$(aws account get-region-opt-status \
-      --region-name $region \
-      --region us-east-1 \
-      --profile "$AWS_PROFILE" \
-      --query 'RegionOptStatus' \
-      --output text)
-  
-    if [ "$stt" != "ENABLED" ] && [ "$stt" != "ENABLED_BY_DEFAULT" ]; then
-      echo "   -----------------------------------------------------------------------------------------"
-      echo "   ERROR: The AWS Region $region is not enabled in your account and will be skipped"
-      echo "          pleaes run the following command to enable it:"
-      echo "          => aws account enable-region --region-name $region"
-      echo "                 --region us-east-1  --profile \"$AWS_PROFILE\""
-      echo "   -----------------------------------------------------------------------------------------"
+    enabled=$(aws account get-region-opt-status --region-name "$region" \
+      --region us-east-1 --profile "$AWS_PROFILE" --query RegionOptStatus --output text) || return 1
+    if [[ "$enabled" != ENABLED && "$enabled" != ENABLED_BY_DEFAULT ]]; then
+      echo " ▪ Region not enabled, skipping $region"
       continue
     fi
-  
-    # Verify if there is already a reservation
-    # ie. cr-0b0a8b531c783f6b4    g6e.4xlarge     eu-central-1a   1       1       active
-    str=$(aws ec2 describe-capacity-reservations \
-      --region "$region" \
-      --profile "$AWS_PROFILE" \
-      --filters "Name=state,Values=active" \
-                "Name=instance-type,Values=g6e.2xlarge,g6e.4xlarge" \
-      --query 'CapacityReservations[?AvailableInstanceCount>`0`].[CapacityReservationId,InstanceType,AvailabilityZone,TotalInstanceCount,AvailableInstanceCount,State]' \
-      --output text 2>/tmp/error.log); result=$?
 
-    if [ $result -ne 0 ]; then
-      cat /tmp/error.log
-      return 1
+    if [[ "$platform" == eks ]]; then
+      # Do not reuse reservations belonging to a Compose Terraform deployment.
+      existing=$(aws ec2 describe-capacity-reservations --profile "$AWS_PROFILE" --region "$region" \
+        --filters Name=state,Values=active "Name=instance-type,Values=$(IFS=,; echo "$*")" \
+        --output json) || return 1
+      existing=$(jq -r '[.CapacityReservations[] | select(.AvailableInstanceCount > 0)
+        | select(all(.Tags[]?; .Key != "Deployment"))][0] // empty |
+        [.CapacityReservationId,.InstanceType,.AvailabilityZone] | @tsv' <<< "$existing") || return 1
+      if [[ -n "$existing" ]]; then
+        read -r reservation_id INSTANCE_TYPE EKS_AZ <<< "$existing"
+        EKS_REGION=$region
+        echo " ▪ Existing Node Reservation found in AZ: $EKS_AZ for Instance: $INSTANCE_TYPE => Successful ($reservation_id)"
+        showNodeReservation "$region" "$reservation_id" || return 1
+        return 0
+      fi
     fi
 
-    if [ "$str" != "" ]; then 
-      EKS_REGION="$region"
-      reservation_id=$(echo "$str" | awk 'NR==1 { print $1 }')
-      INSTANCE_TYPE=$(echo "$str" | awk 'NR==1 { print $2 }')
-      EKS_AZ=$(echo "$str" | awk 'NR==1 { print $3 }')
-  
-      echo " ▪ Existing Node Reservation found in AZ: $EKS_AZ for Instance: $INSTANCE_TYPE => Successful ($reservation_id)"
-      showNodeReservation "$EKS_REGION"
-      break
-    else
-      for instance in $EKS_INSTANCE_LIST; do
-        AVAILABILITY_ZONES=$(checkNodeAvailability "$region" "$instance")
-  
-        for az in $AVAILABILITY_ZONES; do
-          reservation_id=$(createNodeReservation "$region" "$az" "$instance")
-  
-          if [ -n "$reservation_id" ]; then
-            echo " ▪ Create Node Reservation in AZ: $az for Instance: $instance => Successful ($reservation_id)"
-  
-            EKS_REGION="$region"
-            EKS_AZ="$az"
-            INSTANCE_TYPE="$instance"
-    
-            showNodeReservation "$EKS_REGION"
-  
-            break 3
-          else
-            echo " ▪ Create Node Reservation in AZ: $az for Instance: $instance => Failed"
+    for instance in "$@"; do
+      zones=$(checkNodeAvailability "$region" "$instance") || return 1
+      if [[ -z "$zones" || "$zones" == None ]]; then
+        echo " ▪ $instance not offered in $region"
+        continue
+      fi
+      if [[ "$platform" == compose ]]; then
+        composeAMI=$(getComposeAMI "$region") || return 1
+        [[ -n "$composeAMI" ]] || continue
+      fi
+      for az in $zones; do
+        if [[ "$platform" == compose ]]; then
+          prepareComposeRequest "$region" "$az" "$composeAMI" || return 1
+        fi
+        if requestGPUReservation "$region" "$az" "$instance" "${composeToken:-}" "${composeTags:-}"; then
+          if [[ "$platform" == eks ]]; then
+            EKS_REGION=$region
+            EKS_AZ=$az
+            INSTANCE_TYPE=$instance
           fi
-        done
+          return 0
+        else
+          result=$?
+          [[ $result == 2 ]] || return 1
+          if [[ "$platform" == compose ]]; then
+            rm -f "$state/reservation.pending" || return 1
+          fi
+        fi
       done
-    fi
+    done
   done
+  echo "ERROR: No GPU capacity available for $*" >&2
+  return 1
+}
 
-  if [ -z "$reservation_id" ]; then
-    echo "Failed to get a GPU Node Reservation"
-    return 1
-  fi
+# ------------------------------------------------------------------------------------------
+# Function Name ......: multiRegionodeReservation
+# Function Purpose ...: Reserve an EKS GPU node and prepare the two-zone cluster template.
+# ------------------------------------------------------------------------------------------
+multiRegionodeReservation() {
+  searchGPUReservation eks g6e.2xlarge g6e.4xlarge || return 1
 
   # Find a second availability zone for EKS networking
   SECOND_AZ=$(aws ec2 describe-availability-zones \
@@ -502,86 +394,85 @@ multiRegionodeReservation() {
       -e "s/SECOND_AZ/$SECOND_AZ/g" \
       -e "s/AZ/$EKS_AZ/g" \
       -e "s/RESERVATION_ID/$reservation_id/g" \
-         files/eks-cluster-template.yaml > /tmp/eks-cluster.yaml
+         config/eks-cluster-template.yaml > /tmp/eks-cluster.yaml
 
   return 0
 }
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: createNodeReservation
-# Function Purpose ...: Create a Node Reservation
+# Function Name ......: requestGPUReservation
+# Function Purpose ...: Print the attempt immediately. Only definite capacity failures
+#                       permit advancing to a different AZ.
 # ------------------------------------------------------------------------------------------
-# Argument ($1) ......: EKS_REGION
-# Argument ($2) ......: EKS_AZ
-# Argument ($3) ......: EKS_INSTANCE_TYPE
-# Return Value .......: Reservation ID on success, empty on failure
-# ------------------------------------------------------------------------------------------
-createNodeReservation() {
-  local eks_region=$1
-  local eks_az=$2
-  local eks_instance=$3
-  local reservation_id
-
-  reservation_id=$(aws ec2 create-capacity-reservation \
-    --region "$eks_region" \
-    --profile "$AWS_PROFILE" \
-    --instance-type "$eks_instance" \
-    --instance-platform Linux/UNIX \
-    --availability-zone "$eks_az" \
-    --instance-count 1 \
-    --instance-match-criteria targeted \
-    --end-date-type unlimited \
-    --query 'CapacityReservation.CapacityReservationId' \
-    --output text 2>/tmp/error.log)
-
-  if [ $? -eq 0 ] && [ -n "$reservation_id" ] && [ "$reservation_id" != "None" ]; then
-    echo "$reservation_id"
-    return 0
+requestGPUReservation() {
+  local region=$1 zone=$2 instance=$3 result
+  printf ' ▪ Create Node Reservation in AZ: %s for Instance: %s => ' "$zone" "$instance"
+  if reservation_id=$(createNodeReservation "$@"); then
+    echo "Successful ($reservation_id)"
+    showNodeReservation "$region" "$reservation_id" || return 1
   else
-    #cat /tmp/error.log >&2
-    return 1
+    result=$?
+    echo "Failed ($reservation_id)"
+    reservation_id=""
+    return "$result"
   fi
 }
 
 # ------------------------------------------------------------------------------------------
+# Function Name ......: createNodeReservation
+# Function Purpose ...: Make one bounded EC2 request, optionally with a saved client token.
+# ------------------------------------------------------------------------------------------
+createNodeReservation() {
+  local region=$1 zone=$2 instance=$3 response
+  local -a extra=()
+  if [[ -n "${4:-}" ]]; then
+    extra=(--client-token "$4" --tag-specifications "$5")
+  fi
+  if response=$(AWS_MAX_ATTEMPTS=1 aws ec2 create-capacity-reservation \
+    --region "$region" --profile "$AWS_PROFILE" --instance-type "$instance" \
+    --instance-platform Linux/UNIX --availability-zone "$zone" --instance-count 1 \
+    --instance-match-criteria targeted --end-date-type unlimited "${extra[@]}" \
+    --cli-connect-timeout 10 --cli-read-timeout 60 --no-cli-pager \
+    --query 'CapacityReservation.CapacityReservationId' --output text 2>&1); then
+    if [[ "$response" =~ ^cr-[0-9a-f]+$ ]]; then
+      echo "$response"
+      return 0
+    fi
+  fi
+  case "$response" in
+    *"(InsufficientInstanceCapacity)"*|*"(InsufficientCapacity)"*|*"(InstanceLimitExceeded)"*|*"(VcpuLimitExceeded)"*)
+      response=${response#*(}
+      echo "${response%%)*}"
+      return 2 ;;
+    *) echo "${response:-Missing capacity reservation ID}"; return 1 ;;
+  esac
+}
+
+# ------------------------------------------------------------------------------------------
 # Function Name ......: deleteNodeReservation
-# Function Purpose ...: Delete all active Node Reservations in a Region
+# Function Purpose ...: Cancel only the saved EKS capacity reservation
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......: EKS_REGION
 # ------------------------------------------------------------------------------------------
 # Return Value .......: 0 = Success, 1 = Failure
 # ------------------------------------------------------------------------------------------
 deleteNodeReservation() {
-  local eks_region=$1
-  local reservation_ids
-  local reservation_id
-  local confirm
-
-  reservation_ids=$(aws ec2 describe-capacity-reservations \
-    --region "$eks_region" \
-    --filters Name=state,Values=active \
-    --query 'CapacityReservations[].CapacityReservationId' \
-    --output text) || return 1
-
-  if [ -z "$reservation_ids" ] || [ "$reservation_ids" = "None" ]; then
-    echo " ▪ No active Capacity Reservations found in $eks_region"
+  local reservation="${RESERVATION_ID:-}" active
+  if [[ -z "$reservation" || "$reservation" == None ]]; then
+    echo " ▪ No saved capacity reservation"
     return 0
   fi
-
-  for reservation_id in $reservation_ids; do
-    echo " ▪ Cancelling reservation: $reservation_id"
-
-    aws ec2 cancel-capacity-reservation \
-      --region "$eks_region" \
-      --capacity-reservation-id "$reservation_id" \
-      --output json > /dev/null 2>&1; ret=$?
-
-    if [ $ret -ne 0 ]; then 
-      echo "   => Failed to cancel ($reservation_id)" >&2
-    fi
-  done
-
-  return 0
+  [[ "$reservation" =~ ^cr-[0-9a-f]+$ ]] || return 1
+  active=$(eksCleanupAWS ec2 describe-capacity-reservations \
+    --filters "Name=capacity-reservation-id,Values=$reservation" Name=state,Values=active \
+    --query 'CapacityReservations[0].CapacityReservationId' --output text) || return 1
+  if [[ "$active" == None || -z "$active" ]]; then
+    echo " ▪ Capacity reservation already inactive ($reservation)"
+    return 0
+  fi
+  [[ "$active" == "$reservation" ]] || return 1
+  echo " ▪ Cancelling reservation: $reservation"
+  eksCleanupAWS ec2 cancel-capacity-reservation --capacity-reservation-id "$reservation" >/dev/null
 }
 
 # ------------------------------------------------------------------------------------------
@@ -595,13 +486,15 @@ deleteNodeReservation() {
 # Return Value .......:
 # ------------------------------------------------------------------------------------------
 showNodeReservation() {
-  eks_region=$1
-
-  aws ec2 describe-capacity-reservations \
-    --region $eks_region\
-    --filters Name=state,Values=active \
+  local -a filters=(--filters "Name=state,Values=active,pending")
+  [[ -z "${2:-}" ]] || filters=(--capacity-reservation-ids "$2")
+  local table
+  table=$(aws ec2 describe-capacity-reservations \
+    --profile "$AWS_PROFILE" --region "$1" --no-cli-pager \
+    "${filters[@]}" \
     --query 'CapacityReservations[*].[CapacityReservationId,InstanceType,AvailabilityZone,TotalInstanceCount,AvailableInstanceCount,State]' \
-    --output table | sed 's/^/   /g'
+    --output table) || return 1
+  sed 's/^/   /g' <<< "$table"
 }
 
 
@@ -662,7 +555,7 @@ installEKSCluster() {
     kubectl get nodes   -L eks.amazonaws.com/nodegroup   -L eks.amazonaws.com/capacityType   -L node.kubernetes.io/instance-type | sed 's/^/   /g'
     echo "   ------------------------------------------------------------------------------------------------------------------------------------------------------"
   else
-    stt=$(aws eks describe-cluster --name $EKS_CLUSTER_NAME --region $EKS_REGION --query "cluster.status" --output text --no-cli-pager)
+    stt=$(aws eks describe-cluster --name $EKS_CLUSTER_NAME --region "$EKS_REGION" --query "cluster.status" --output text --no-cli-pager)
     if [ "$stt" == "ACTIVE" ]; then
       aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$EKS_REGION" >/tmp/error.log 2>&1 || return 1
       echo " ▪ EKS Cluster '$EKS_CLUSTER_NAME' already installed with status ($stt)"
@@ -680,60 +573,11 @@ installEKSCluster() {
 }
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: installNodeGroup
-# Function Purpose ...: Install the EKS NoadeGroup gpu-ondemand-ng or gpu-spot-ng
-# ------------------------------------------------------------------------------------------
-# Argument ($1) ......:
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
-# ------------------------------------------------------------------------------------------
-# Return Value .......: 0 - Success, 1 - failed
-# ------------------------------------------------------------------------------------------
-installNodeGroup() {
-  # 8–10 Very likely to succeed
-  # 5–7 Might work
-  # 1–4 High chance of failure
-  spotscore=$(verifySpotPlacementScrores $AWS_REGION)
-
-  if [ $spotscore -lt 3 ]; then
-    export EKS_NODEGROUP_TYPE=gpu-ondemand-ng
-    echo " ▪ To few gpu-spot-ng availability zones in Region: $AWS_REGION, deployeing gpu-ondemand-ng instead"
-  else
-    export EKS_NODEGROUP_TYPE=gpu-spot-ng
-    echo " ▪ Trying to go with gpu-ondemand-ng NodeGroups"
-  fi
-
-  echo " ▪  Write EKS configuration to state file (\$HOME/.faig/deploy.stat)"
-  echo "export EKS_NODEGROUP_TYPE=$EKS_NODEGROUP_TYPE"   >> $HOME/.faig/deploy.stat
-
-  nodegroups=$(aws eks list-nodegroups  --cluster-name $EKS_CLUSTER_NAME --region $AWS_REGION  --no-cli-pager | jq -r '.nodegroups[]')
-  if [ "$nodegroups" == "" ]; then
-    echo " ▪ Creating EKS NodeGroup type $EKS_NODEGROUP_TYPE"
-    sed -e "s/CLUSTER/$EKS_CLUSTER_NAME/g" \
-        -e "s/REGION/$AWS_REGION/g"  \
-        -e "s/REGION/$AWS_REGION/g"  \
-        -e "s/REGION/$AWS_REGION/g"  \
-        files/${EKS_NODEGROUP_TYPE}-template.yaml > /tmp/${EKS_NODEGROUP_TYPE}.yaml
-    eksctl create nodegroup --config-file /tmp/${EKS_NODEGROUP_TYPE}.yaml --profile "$AWS_PROFILE" > /tmp/error.log 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      logMessages /tmp/error.log
-      echo "ERROR: NodeGroup creatation failed"
-      echo "      => eksctl create nodegroup --config-file /tmp/${EKS_NODEGROUP_TYPE}.yaml"
-      exit 1
-    fi
-  else
-    echo " ▪ EKS NodeGroup for cluster '$EKS_CLUSTER_NAME' already installed"
-  fi
-
-  messageTitle " ▪ Update Kubeconfig for the EKS Cluster"
-  aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --region $AWS_REGION > /dev/null 2>&1
-}
-
-# ------------------------------------------------------------------------------------------
 # Function Name ......: installALBloadBalancer
 # Function Purpose ...: Install the ALB Load Balancer
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......:
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+# Dependancies: ......: EKS_REGION, EKS_CLUSTER_NAME
 # ------------------------------------------------------------------------------------------
 # Return Value .......: 0 - Success, 1 - failed
 # ------------------------------------------------------------------------------------------
@@ -891,6 +735,87 @@ installALBloadBalancer() {
 }
 
 # ------------------------------------------------------------------------------------------
+# Function Name ......: updateRoute53Records
+# Function Purpose ...: Switch simple application records together, then verify Route 53.
+# Arguments ..........: Zone ID, A/CNAME/REMOVE, target, backup directory, FQDNs
+# ------------------------------------------------------------------------------------------
+updateRoute53Records() {
+  local zone=$1 type=$2 target=${3%.} directory=$4
+  local names records batch change backup current
+  local -a route53=(aws route53 --region "$ROUTE53_REGION" --profile "$AWS_PROFILE" --no-cli-pager)
+  shift 4
+  [[ -n "$zone" && -n "$target" && $# -gt 0 ]] || return 1
+  case "$type" in A|CNAME|REMOVE) ;; *) return 1 ;; esac
+
+  names=$(printf '%s\n' "$@" | jq -Rsc 'split("\n") | map(select(length>0) | rtrimstr(".") + ".") | unique') || return 1
+  records=$(applicationDNSRecords "$zone" "$names") || return 1
+
+  # DELETE requires the exact previous record. CREATE fails on concurrent changes.
+  # Route 53 applies the entire batch or none of it, including CNAME to A switches.
+  batch=$(jq -ce --argjson names "$names" --arg type "$type" --arg target "$target" '
+    def simple:
+      (keys == ["Name","ResourceRecords","TTL","Type"]) and
+      (.ResourceRecords | length == 1) and (.Type == "A" or .Type == "CNAME");
+    def pointsTo($kind):
+      simple and .Type == $kind and (.ResourceRecords[0].Value | rtrimstr(".")) == $target;
+    def change($action): {Action:$action, ResourceRecordSet:.};
+    . as $records |
+    {Changes: [$names[] as $name |
+      [$records[] | select(.Name == $name)] as $old |
+      if $type == "REMOVE" then
+        $old[] | select(pointsTo("A")) | change("DELETE")
+      elif ($old | length) > 1 or any($old[]; simple | not) then
+        error("Review alias, IPv6, routing policy or multiple values for " + $name)
+      elif any($old[]; pointsTo($type)) then empty
+      else
+        ($old[] | change("DELETE")),
+        ({Name:$name, Type:$type, TTL:(if $type == "A" then 60 else 300 end),
+          ResourceRecords:[{Value:$target}]} | change("CREATE"))
+      end]}' <<< "$records") || return 1
+
+  if [[ $(jq '.Changes | length' <<< "$batch") == 0 ]]; then
+    echo " ▪ Route 53 already up to date ($target)"
+    return 0
+  fi
+  if [[ -n "$directory" ]]; then
+    backup=$(mktemp "$directory/route53-before-compose.XXXXXX") || return 1
+    printf '%s\n' "$records" > "$backup" || return 1
+    echo " ▪ DNS snapshot .......: $backup"
+  fi
+  jq -r '.Changes[] | " ▪ "+.Action+" "+.ResourceRecordSet.Name+" "+.ResourceRecordSet.Type+" -> "+.ResourceRecordSet.ResourceRecords[0].Value' <<< "$batch"
+  change=$("${route53[@]}" change-resource-record-sets --hosted-zone-id "$zone" \
+    --change-batch "$batch" --query ChangeInfo.Id --output text) || return 1
+  [[ -n "$change" && "$change" != None ]] || return 1
+  echo " ▪ Route 53 change ....: $change"
+  "${route53[@]}" wait resource-record-sets-changed --id "$change" || return 1
+
+  current=$(applicationDNSRecords "$zone" "$names") || return 1
+  jq -e --argjson names "$names" --arg type "$type" --arg target "$target" '
+    def pointsTo($kind):
+      .Type == $kind and (.ResourceRecords | length == 1) and
+      (.ResourceRecords[0].Value | rtrimstr(".")) == $target;
+    if $type == "REMOVE" then
+      all(.[]; pointsTo("A") | not)
+    else
+      ([.[].Name] | sort) == $names and all(.[]; pointsTo($type))
+    end' <<< "$current" >/dev/null || {
+    echo "ERROR: Route 53 records do not match the submitted changes" >&2
+    return 1
+  }
+  echo " ▪ Route 53 records verified"
+}
+
+# Read only the address records belonging to the requested application names.
+applicationDNSRecords() {
+  local result
+  result=$(aws route53 --region "$ROUTE53_REGION" list-resource-record-sets --hosted-zone-id "$1" \
+    --profile "$AWS_PROFILE" --no-cli-pager --output json) || return 1
+  jq -ce --argjson names "$2" '[.ResourceRecordSets[] |
+    select(.Type == "A" or .Type == "AAAA" or .Type == "CNAME") |
+    select(.Name as $name | $names | index($name))]' <<< "$result"
+}
+
+# ------------------------------------------------------------------------------------------
 # Function Name ......: updateAppDNS
 # Function Purpose ...: Update Route53 DNS record for the ALB Ingress hostname
 # ------------------------------------------------------------------------------------------
@@ -907,8 +832,7 @@ updateAppDNS() {
 
   local APP_NAMESPACE="$1" APP_NAME="$2" APP_FQDN="$3" HOSTED_ZONE_ID="$4"
   local APP_INGRESS="${2}-ingress"
-  local ALB_HOSTNAME="" OLD_DNS_TARGET="" CHANGE_ID="" records change_batch
-  local ret n STATUS FINAL_DNS_TARGET RESOLVED_8 RESOLVED_1 MATCH_8 MATCH_1
+  local ALB_HOSTNAME="" n RESOLVED_8 RESOLVED_1 MATCH_8 MATCH_1
 
   if [ -z "$APP_NAMESPACE" ] || [ -z "$APP_NAME" ] || [ -z "$APP_FQDN" ] || [ -z "$HOSTED_ZONE_ID" ]; then
     echo "ERROR: updateAppDNS requires namespace, app name, FQDN and hosted zone ID"
@@ -931,95 +855,7 @@ updateAppDNS() {
     return 1
   fi
 
-  # Compare authoritative state, not cached public DNS resolution.
-  records=$(aws route53 list-resource-record-sets \
-    --hosted-zone-id "$HOSTED_ZONE_ID" --profile "$AWS_PROFILE" \
-    --output json --no-cli-pager 2>/tmp/error.log) || {
-    logMessages /tmp/error.log
-    return 1
-  }
-  OLD_DNS_TARGET=$(printf '%s' "$records" | jq -er --arg name "${APP_FQDN%.}." '
-    [.ResourceRecordSets[] | select(.Name == $name and .Type == "CNAME")
-      | .ResourceRecords[0].Value][0] // ""') || return 1
-  if [ "${OLD_DNS_TARGET%.}" = "${ALB_HOSTNAME%.}" ]; then
-    echo " ▪ DNS already configured: $APP_FQDN -> $ALB_HOSTNAME"
-    return 0
-  fi
-
-  change_batch=$(jq -n --arg name "$APP_FQDN" --arg target "$ALB_HOSTNAME" '
-    {Changes: [{Action: "UPSERT", ResourceRecordSet: {
-      Name: $name, Type: "CNAME", TTL: 300, ResourceRecords: [{Value: $target}]
-    }}]}') || return 1
-  CHANGE_ID=$(aws route53 change-resource-record-sets \
-    --hosted-zone-id "$HOSTED_ZONE_ID" --profile "$AWS_PROFILE" \
-    --change-batch "$change_batch" --query 'ChangeInfo.Id' \
-    --output text 2>/tmp/error.log) || {
-    logMessages /tmp/error.log
-    return 1
-  }
-  if [ -z "$CHANGE_ID" ] || [ "$CHANGE_ID" = None ]; then
-    echo "ERROR: Route53 did not return a change ID"
-    return 1
-  fi
-
-  echo " ▪ Route53 Change ID ...: $CHANGE_ID"
-
-echo hallo5
-  # --------------------------------------------------------------------------
-  # Wait for Route53 to become INSYNC
-  # --------------------------------------------------------------------------
-  echo " ▪ Waiting for Route53 change to become INSYNC..."
-
-  n=0
-  while [ $n -lt 60 ]; do
-    STATUS=$(aws route53 get-change \
-      --id "$CHANGE_ID" --profile "$AWS_PROFILE" \
-      --query 'ChangeInfo.Status' \
-      --output text 2>/tmp/error.log); ret=$?
-
-    if [ $ret -ne 0 ]; then
-      logMessages /tmp/error.log
-      echo "ERROR: Failed to get Route53 change status"
-      echo "       => aws route53 get-change --id $CHANGE_ID"
-      return 1
-    fi
-
-    echo " ▪ Route53 Status ......: $STATUS"
-    [ "$STATUS" = "INSYNC" ] && break
-
-    sleep 5
-    let n=n+1
-  done
-
-  if [ "$STATUS" != "INSYNC" ]; then
-    echo "ERROR: Route53 change did not become INSYNC"
-    echo "       Change ID .......: $CHANGE_ID"
-    return 1
-  fi
-
-  # --------------------------------------------------------------------------
-  # Re-read Route53 record and confirm it now matches the ALB hostname
-  # --------------------------------------------------------------------------
-  FINAL_DNS_TARGET=$(aws route53 list-resource-record-sets \
-    --hosted-zone-id "$HOSTED_ZONE_ID" --profile "$AWS_PROFILE" \
-    --query "ResourceRecordSets[?Name == '${APP_FQDN}.'].ResourceRecords[0].Value" \
-    --output text 2>/tmp/error.log); ret=$?
-
-  if [ $ret -ne 0 -o -z "$FINAL_DNS_TARGET" -o "$FINAL_DNS_TARGET" = "None" ]; then
-    logMessages /tmp/error.log
-    echo "ERROR: Failed to verify final Route53 DNS record"
-    echo "       => aws route53 list-resource-record-sets --hosted-zone-id $HOSTED_ZONE_ID"
-    return 1
-  fi
-
-  echo " ▪ FINAL_DNS_TARGET ....: $FINAL_DNS_TARGET"
-
-  if [ "$FINAL_DNS_TARGET" != "$ALB_HOSTNAME" ]; then
-    echo "ERROR: Route53 record does not match current ALB hostname"
-    echo "       Expected ........: $ALB_HOSTNAME"
-    echo "       Found ...........: $FINAL_DNS_TARGET"
-    return 1
-  fi
+  updateRoute53Records "$HOSTED_ZONE_ID" CNAME "$ALB_HOSTNAME" "" "$APP_FQDN" || return 1
 
   # --------------------------------------------------------------------------
   # Wait until DNS resolves publicly
@@ -1102,18 +938,18 @@ deployApp() {
     echo " ▪ Namespace already exists"
   fi
 
-  if [ ! -f "files/${APP_NAME}.yaml" ]; then
+  if [ ! -f "config/${APP_NAME}.yaml" ]; then
     echo "ERROR: Application manifest not found"
-    echo "       => files/${APP_NAME}.yaml"
+    echo "       => config/${APP_NAME}.yaml"
     exit 1
   fi
 
-  echo " ▪ Apply App Manifest ..: files/${APP_NAME}.yaml"
-  kubectl apply -n "$APP_NAMESPACE" -f "files/${APP_NAME}.yaml" > /tmp/error.log 2>&1; ret=$?
+  echo " ▪ Apply App Manifest ..: config/${APP_NAME}.yaml"
+  kubectl apply -n "$APP_NAMESPACE" -f "config/${APP_NAME}.yaml" > /tmp/error.log 2>&1; ret=$?
   if [ $ret -ne 0 ]; then
     logMessages /tmp/error.log
     echo "ERROR: Deploying application failed"
-    echo "       => kubectl apply -n $APP_NAMESPACE -f files/${APP_NAME}.yaml"
+    echo "       => kubectl apply -n $APP_NAMESPACE -f config/${APP_NAME}.yaml"
     exit 1
   fi
 
@@ -1132,7 +968,7 @@ deployApp() {
 # Function Purpose ...: Issue ACM Certificate
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......: <route53-hosted-zone-id>
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+# Dependancies: ......: EKS_REGION, EKS_CLUSTER_NAME
 # ------------------------------------------------------------------------------------------
 # Return Value .......: Sets CERT_ARN
 # ------------------------------------------------------------------------------------------
@@ -1309,7 +1145,7 @@ requestACMcertificate() {
 
   echo " ▪ Create/Update Route53 validation CNAME"
 
-  aws route53 change-resource-record-sets \
+  aws route53 --region "$ROUTE53_REGION" change-resource-record-sets \
     --hosted-zone-id "$HOSTED_ZONE_ID" \
     --profile "$AWS_PROFILE" \
     --change-batch "$CHANGE_BATCH" \
@@ -1370,7 +1206,7 @@ requestACMcertificate() {
 # Function Purpose ...: Return ARN of an existing ACM certificate
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......: domain
-# Dependancies: ......: AWS_REGION
+# Dependancies: ......: EKS_REGION
 # ------------------------------------------------------------------------------------------
 # Return Value .......: prints CERT_ARN to stdout
 # ------------------------------------------------------------------------------------------
@@ -1409,7 +1245,7 @@ getCertARN() {
 # Function Purpose ...: Deploy a PostgreSQL MCP Server
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......: 
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+# Dependancies: ......: EKS_REGION, EKS_CLUSTER_NAME
 # ------------------------------------------------------------------------------------------
 # Return Value .......:
 # ------------------------------------------------------------------------------------------
@@ -1417,7 +1253,7 @@ deployMCPServerPostgres() {
   [ "$MCP_SERVER_PROSTRESQL" != "true" -a "$MCP_SERVER_PROSTRESQL" != "True" -a "$MCP_SERVER_PROSTRESQL" != "TRUE" ] && return
 
   APP_NAMESPACE="mcp-server-postgresql"
-  APP_DEPLOYMENT_FILE="files/postgresql-mcp-demo.yaml"
+  APP_DEPLOYMENT_FILE="config/postgresql-mcp-demo.yaml"
   APP_DEPLOYMENT="postgres-mcp"
   APP_INGRESS="postgres-mcp-ingress"
   APP_INGRESS_FILE="postgres-mcp-ingress.yaml"
@@ -1435,7 +1271,7 @@ deployMCPServerPostgres() {
 
   echo " ▪ CERT_ARN ............: $CERT_ARN"
 
-    sed -e "s|XXX_ARN_XXX|$CERT_ARN|g" -e "s|XXXDOMAINXXX|$ROUTE53_DOMAIN|g" files/$APP_INGRESS_FILE > /tmp/$APP_INGRESS_FILE
+    sed -e "s|XXX_ARN_XXX|$CERT_ARN|g" -e "s|XXXDOMAINXXX|$ROUTE53_DOMAIN|g" config/$APP_INGRESS_FILE > /tmp/$APP_INGRESS_FILE
 
     # Create Namespace if missing
     kubectl get namespace "$APP_NAMESPACE" >/dev/null 2>&1; ret=$?
@@ -1525,7 +1361,7 @@ deployMCPServerPostgres() {
 # Function Purpose ...: Deploy a Kubernetes MCP Server 
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......:
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+# Dependancies: ......: EKS_REGION, EKS_CLUSTER_NAME
 # ------------------------------------------------------------------------------------------
 # Return Value .......:
 # ------------------------------------------------------------------------------------------
@@ -1534,7 +1370,7 @@ deployMCPServerKubernetes() {
 
   APP_NAMESPACE="mcp-server-kubernetes"
   APP_DEPLOYMENT="mcp-server"
-  APP_DEPLOYMENT_FILE="files/kubernetes-mcp-demo.yaml"
+  APP_DEPLOYMENT_FILE="config/kubernetes-mcp-demo.yaml"
   APP_INGRESS="mcp-server-ingress"
   APP_URL="demo.$ROUTE53_DOMAIN"
 
@@ -1554,18 +1390,18 @@ deployMCPServerKubernetes() {
   kubectl -n "$APP_NAMESPACE" get deployment "$APP_DEPLOYMENT" >/dev/null 2>&1; ret=$?
   if [ $ret -ne 0 ]; then
     echo " ▪ Rollout Deployment ..: $APP_DEPLOYMENT"
-    kubectl apply -n $APP_NAMESPACE -f files/postgresql-mcp-demo.yaml > /tmp/error.log 2>&1; ret=$?
+    kubectl apply -n $APP_NAMESPACE -f config/postgresql-mcp-demo.yaml > /tmp/error.log 2>&1; ret=$?
     if [ $ret -ne 0 ]; then
       logMessages /tmp/error.log
       echo "ERROR: Deployment installation failed"
-      echo "       => kubectl apply -f files/postgresql-mcp-demo.yaml"
+      echo "       => kubectl apply -f config/postgresql-mcp-demo.yaml"
       return 1
     fi
   else
     echo " ▪ MCP Server already installed"
   fi
 
-#  kubectl apply -f files/postgresql-mcp-demo.yaml
+#  kubectl apply -f config/postgresql-mcp-demo.yaml
 
   echo " ▪ Waiting for Deployment to become ready..."
   kubectl -n "$APP_NAMESPACE" rollout status deployment/"$APP_DEPLOYMENT" --timeout=5m > /tmp/error.log 2>&1; ret=$?
@@ -1576,180 +1412,7 @@ deployMCPServerKubernetes() {
     return 1
   fi
 
-
-exit
-
-  if [ "$stt" != "deployed" ]; then
-    cp files/demo-app.yaml /tmp/demo-app.yaml
-    sed -e "s|XXX_ARN_XXX|$CERT_ARN|g" -e "s|XXXDOMAINXXX|$ROUTE53_DOMAIN|g" files/demo-app-ingress-template.yaml > /tmp/demo-app-ingress.yaml
-
-    # Create Namespace if missing
-    kubectl get namespace "$APP_NAMESPACE" >/dev/null 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      echo " ▪ Create Namespace ....: $APP_NAMESPACE"
-      kubectl create namespace "$APP_NAMESPACE" > /tmp/error.log 2>&1; ret=$?
-      if [ $ret -ne 0 ]; then
-        logMessages /tmp/error.log
-        echo "ERROR: Creating namespace failed"
-        echo "       => kubectl create namespace $APP_NAMESPACE"
-        return 1
-      fi
-    else
-      echo " ▪ Namespace already exists"
-    fi
-
-    # Deploy Demo App only if not already installed
-    kubectl -n "$APP_NAMESPACE" get deployment "$APP_DEPLOYMENT" >/dev/null 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      echo " ▪ Install Demo App ....: $APP_DEPLOYMENT"
-      kubectl apply -n $APP_NAMESPACE  -f /tmp/demo-app.yaml > /tmp/error.log 2>&1; ret=$?
-      if [ $ret -ne 0 ]; then
-        logMessages /tmp/error.log
-        echo "ERROR: Installing demo app failed"
-        echo "       => kubectl apply -f /tmp/demo-app.yaml"
-        return 1
-      fi
-    else
-      echo " ▪ Demo App already installed"
-    fi
-
-    # Deploy Ingress only if not already installed
-    kubectl -n "$APP_NAMESPACE" get ingress "$APP_INGRESS" >/dev/null 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      echo " ▪ Install Ingress .....: $APP_INGRESS"
-      kubectl -n $APP_NAMESPACE apply -f /tmp/demo-app-ingress.yaml > /tmp/error.log 2>&1; ret=$?
-      if [ $ret -ne 0 ]; then
-        logMessages /tmp/error.log
-        echo "ERROR: Installing demo app ingress failed"
-        echo "       => kubectl -n $APP_NAMESPACE apply -f /tmp/demo-app-ingress.yaml"
-        return 1
-      fi
-    else
-      echo " ▪ Demo App Ingress already installed"
-    fi
-
-    echo " ▪ Waiting for Deployment to become ready..."
-    kubectl -n "$APP_NAMESPACE" rollout status deployment/"$APP_DEPLOYMENT" --timeout=5m > /tmp/error.log 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      logMessages /tmp/error.log
-      echo "ERROR: Demo App deployment did not become ready"
-      echo "       => kubectl -n $APP_NAMESPACE rollout status deployment/$APP_DEPLOYMENT --timeout=5m"
-      return 1
-    fi
-
-    echo " ▪ Waiting for Ingress Address..."
-    n=0
-    while [ $n -lt 30 ]; do
-      INGRESS_ADDR=$(kubectl -n "$APP_NAMESPACE" get ingress "$APP_INGRESS" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null)
-      [ -n "$INGRESS_ADDR" ] && break
-      sleep 10
-      let n=n+1
-    done
-
-    echo " ▪ Ingress Address .....: $INGRESS_ADDR"
-    echo " ▪ Public DNS Address ..: kubernetes-mcp.fortidemo.ch" 
-
-  fi
-}
-
-# ------------------------------------------------------------------------------------------
-# Function Name ......: deployDemoApp
-# Function Purpose ...: Deploy a Demo App to test Ingress
-# ------------------------------------------------------------------------------------------
-# Argument ($1) ......:
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
-# ------------------------------------------------------------------------------------------
-# Return Value .......:
-# ------------------------------------------------------------------------------------------
-deployDemoApp() {
-  APP_NAME="demo-app"
-  APP_NAMESPACE="demo-app"
-  APP_DEPLOYMENT="demo-app"
-  APP_INGRESS="demo-app-ingress"
-  APP_URL="demo.$ROUTE53_DOMAIN"
-
-  messageTitle "Deploy Demo App for Ingress Test"
-
-  CERT_ARN=$(getCertARN "*.$ROUTE53_DOMAIN")
-  ret=$?
-  if [ $ret -ne 0 -o -z "$CERT_ARN" ]; then
-    echo "ERROR: Failed to get Certificate ARN"
-    echo "       => getCertARN \"*.$ROUTE53_DOMAIN\""
-    return 1
-  fi
-
-  echo " ▪ CERT_ARN ............: $CERT_ARN"
-
-    cp files/demo-app.yaml /tmp/demo-app.yaml
-    sed -e "s|XXX_ARN_XXX|$CERT_ARN|g" -e "s|XXXDOMAINXXX|$ROUTE53_DOMAIN|g" files/demo-app-ingress-template.yaml > /tmp/demo-app-ingress.yaml
-
-    # Create Namespace if missing
-    kubectl get namespace "$APP_NAMESPACE" >/dev/null 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      echo " ▪ Create Namespace ....: $APP_NAMESPACE"
-      kubectl create namespace "$APP_NAMESPACE" > /tmp/error.log 2>&1; ret=$?
-      if [ $ret -ne 0 ]; then
-        logMessages /tmp/error.log
-        echo "ERROR: Creating namespace failed"
-        echo "       => kubectl create namespace $APP_NAMESPACE"
-        return 1
-      fi
-    else
-      echo " ▪ Namespace already exists"
-    fi
-
-    # Deploy Demo App only if not already installed
-    kubectl -n "$APP_NAMESPACE" get deployment "$APP_DEPLOYMENT" >/dev/null 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      echo " ▪ Install Demo App ....: $APP_DEPLOYMENT"
-      kubectl apply -n $APP_NAMESPACE  -f /tmp/demo-app.yaml > /tmp/error.log 2>&1; ret=$?
-      if [ $ret -ne 0 ]; then
-        logMessages /tmp/error.log
-        echo "ERROR: Installing demo app failed"
-        echo "       => kubectl apply -f /tmp/demo-app.yaml"
-        return 1
-      fi
-    else
-      echo " ▪ Demo App already installed"
-    fi
-
-    # Deploy Ingress only if not already installed
-    kubectl -n "$APP_NAMESPACE" get ingress "$APP_INGRESS" >/dev/null 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      echo " ▪ Install Ingress .....: $APP_INGRESS"
-      kubectl -n $APP_NAMESPACE apply -f /tmp/demo-app-ingress.yaml > /tmp/error.log 2>&1; ret=$?
-      if [ $ret -ne 0 ]; then
-        logMessages /tmp/error.log
-        echo "ERROR: Installing demo app ingress failed"
-        echo "       => kubectl -n $APP_NAMESPACE apply -f /tmp/demo-app-ingress.yaml"
-        return 1
-      fi
-    else
-      echo " ▪ Demo App Ingress already installed"
-    fi
-
-    echo " ▪ Waiting for Deployment to become ready..."
-    kubectl -n "$APP_NAMESPACE" rollout status deployment/"$APP_DEPLOYMENT" --timeout=5m > /tmp/error.log 2>&1; ret=$?
-    if [ $ret -ne 0 ]; then
-      logMessages /tmp/error.log
-      echo "ERROR: Demo App deployment did not become ready"
-      echo "       => kubectl -n $APP_NAMESPACE rollout status deployment/$APP_DEPLOYMENT --timeout=5m"
-      return 1
-    fi
-
-    echo " ▪ Waiting for Ingress Address..."
-    n=0
-    while [ $n -lt 30 ]; do
-      INGRESS_ADDR=$(kubectl -n "$APP_NAMESPACE" get ingress "$APP_INGRESS" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null)
-      [ -n "$INGRESS_ADDR" ] && break
-      sleep 10
-      let n=n+1
-    done
-
-    echo " ▪ Ingress Address .....: $INGRESS_ADDR"
-
-  updateAppDNS "$APP_NAME" "$APP_NAME" "demo.$ROUTE53_DOMAIN" "$ROUTE53_HOSTED_ZONE_ID"
-  testAppDNS "demo.$ROUTE53_DOMAIN"
+  return 0
 }
 
 # ------------------------------------------------------------------------------------------
@@ -1758,7 +1421,7 @@ deployDemoApp() {
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......: <app-name>
 # Argument ($2) ......: <fqdn>
-# Dependancies: ......: AWS_REGION
+# Dependancies: ......: EKS_REGION
 # ------------------------------------------------------------------------------------------
 # Return Value .......:
 # ------------------------------------------------------------------------------------------
@@ -1797,7 +1460,7 @@ deployAppIngress() {
     -e "s|XXX_APP_INGRESS_XXX|$APP_INGRESS|g" \
     -e "s|XXX_APP_FQDN_XXX|$APP_FQDN|g" \
     -e "s|XXX_ARN_XXX|$CERT_ARN|g" \
-    files/app-ingress-template.yaml > /tmp/${APP_NAME}-ingress.yaml
+    config/app-ingress-template.yaml > /tmp/${APP_NAME}-ingress.yaml
 
   echo " ▪ Apply Ingress .......: /tmp/${APP_NAME}-ingress.yaml"
   kubectl apply -f /tmp/${APP_NAME}-ingress.yaml > /tmp/error.log 2>&1; ret=$?
@@ -1897,7 +1560,7 @@ testAppDNS() {
 # Function Purpose ...: Delete EFS Storage
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......:
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+# Dependancies: ......: EKS_REGION, EKS_CLUSTER_NAME
 # ------------------------------------------------------------------------------------------
 # Return Value .......:
 # ------------------------------------------------------------------------------------------
@@ -1931,6 +1594,10 @@ deleteEFSstorage() {
     return 1
   fi
 
+  if [[ "$EFS_FILE_SYSTEM_ID" != "$EFS_FILE_SYSTEM_IDS" ]]; then
+    echo "ERROR: EFS filesystem does not match deployment state"
+    return 1
+  fi
   EFS_FILE_SYSTEM_ID="$EFS_FILE_SYSTEM_IDS"
 
   echo " ▪ deleting Amazon EFS FileSystem ($EFS_FILE_SYSTEM_ID)"
@@ -2187,16 +1854,16 @@ deleteEKSnodeGroup() {
 # Function Purpose ...: Delete ELBv2 Load Balancer
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......:
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+# Dependancies: ......: EKS_REGION, EKS_CLUSTER_NAME
 # ------------------------------------------------------------------------------------------
 # Return Value .......:
 # ------------------------------------------------------------------------------------------
 deleteELBv2LoadBalancerOld() {
-  LB_ARN=$(aws elbv2 describe-load-balancers --profile $AWS_PROFILE --region $EKS_REGION | jq -r '.LoadBalancers[].LoadBalancerArn')
+  LB_ARN=$(aws elbv2 describe-load-balancers --profile $AWS_PROFILE --region "$EKS_REGION" | jq -r '.LoadBalancers[].LoadBalancerArn')
   if [ "$LB_ARN" != "" ]; then
     for arn in $LB_ARN; do
       echo " ▪ deleting ALB Load Balancer ($arn)"
-      aws elbv2 delete-load-balancer --load-balancer-arn "$arn" --profile $AWS_PROFILE --region $EKS_REGION > /tmp/error.log 2>&1; ret=$?
+      aws elbv2 delete-load-balancer --load-balancer-arn "$arn" --profile $AWS_PROFILE --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
       if [ $ret -ne 0 ]; then
         logMessages /tmp/error.log
         echo "ERROR: failed to delete load-balancer"
@@ -2207,7 +1874,7 @@ deleteELBv2LoadBalancerOld() {
       while aws elbv2 describe-load-balancers \
         --profile $AWS_PROFILE \
         --load-balancer-arns "$arn" \
-        --region $EKS_REGION >/dev/null 2>&1; do
+        --region "$EKS_REGION" >/dev/null 2>&1; do
         sleep 10
       done
     done
@@ -2221,7 +1888,7 @@ deleteELBv2LoadBalancerOld() {
 # Function Purpose ...: Delete ELBv2 Load Balancer
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......:
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+# Dependancies: ......: EKS_REGION, EKS_CLUSTER_NAME
 # ------------------------------------------------------------------------------------------
 # Return Value .......:
 # ------------------------------------------------------------------------------------------
@@ -2303,7 +1970,7 @@ deleteELBv2LoadBalancer() {
 # Function Purpose ...: Delete EKS Cluster
 # ------------------------------------------------------------------------------------------
 # Argument ($1) ......:
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+# Dependancies: ......: EKS_REGION, EKS_CLUSTER_NAME
 # ------------------------------------------------------------------------------------------
 # Return Value .......:
 # ------------------------------------------------------------------------------------------
@@ -2376,180 +2043,141 @@ deleteEKScluster() {
 }
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: waitForVpcResourcesToSettle
-# Function Purpose ...: Wait until ALB/NAT related VPC resources have settled
+# Function Name ......: eksCleanupAWS
+# Function Purpose ...: Always use the deployment region, including on resumed deletions.
 # ------------------------------------------------------------------------------------------
-# Argument ($1) ......: none
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
-# ------------------------------------------------------------------------------------------
-# Return Value .......: none
-# ------------------------------------------------------------------------------------------
-waitForVpcResourcesToSettle() {
-
-  VPC_ID=$(aws eks describe-cluster \
-    --name "$EKS_CLUSTER_NAME" \
-    --region "$AWS_REGION" \
-    --query 'cluster.resourcesVpcConfig.vpcId' \
-    --output text 2>/dev/null); ret=$?
-
-  if [ $ret -ne 0 -o -z "$VPC_ID" -o "$VPC_ID" = "None" ]; then
-    echo " ▪ VPC already unavailable, skipping settle wait"
-    return
-  fi
-
-  echo " ▪ Waiting for VPC resources to settle ($VPC_ID)"
-
-  # Proactively delete VPC dependencies to prevent CloudFormation stalls on VPC deletion
-  deleteNatGatewaysInVpc "$VPC_ID"
-  deleteAvailableNetworkInterfacesInVpc "$VPC_ID"
-  deleteNonDefaultSecurityGroupsInVpc "$VPC_ID"
-
-  n=0
-  while [ $n -lt 40 ]; do
-
-    eniCount=$(aws ec2 describe-network-interfaces \
-      --region "$AWS_REGION" \
-      --filters Name=vpc-id,Values="$VPC_ID" \
-      --query 'length(NetworkInterfaces[])' \
-      --output text 2>/dev/null)
-    [ -z "$eniCount" -o "$eniCount" = "None" ] && eniCount=0
-
-    natCount=$(aws ec2 describe-nat-gateways \
-      --region "$AWS_REGION" \
-      --filter Name=vpc-id,Values="$VPC_ID" \
-      --query 'length(NatGateways[?State!=`deleted`])' \
-      --output text 2>/dev/null)
-    [ -z "$natCount" -o "$natCount" = "None" ] && natCount=0
-
-    lbCount=$(aws elbv2 describe-load-balancers \
-      --region "$AWS_REGION" \
-      --query "length(LoadBalancers[?VpcId=='$VPC_ID'])" \
-      --output text 2>/dev/null)
-    [ -z "$lbCount" -o "$lbCount" = "None" ] && lbCount=0
-
-    echo "   ▪ ENIs:$eniCount NAT:$natCount ELBv2:$lbCount"
-
-    # LBs and NAT gateways must both be gone before cluster deletion
-    [ "$lbCount" = "0" -a "$natCount" = "0" ] && break
-
-    sleep 15
-    let n=n+1
-  done
+eksCleanupAWS() {
+  aws "$@" --profile "$AWS_PROFILE" --region "$EKS_REGION" --no-cli-pager
 }
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: waitForClusterStackDeletion
-# Function Purpose ...: Wait until the cluster CloudFormation stack is deleted or failed
+# Function Name ......: getClusterStack
+# Function Purpose ...: Only a CloudFormation not-found response means the stack is gone.
 # ------------------------------------------------------------------------------------------
-# Argument ($1) ......: none
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME
+getClusterStack() {
+  local name="${1:-eksctl-${EKS_CLUSTER_NAME}-cluster}" result
+  if result=$(eksCleanupAWS cloudformation describe-stacks --stack-name "$name" \
+      --query 'Stacks[0].{StackId:StackId,StackStatus:StackStatus}' --output json 2>&1); then
+    jq -ce 'select(.StackId and .StackStatus)' <<< "$result"
+  elif [[ "$result" == *ValidationError*"does not exist"* ]]; then
+    return 0
+  else
+    echo "$result" >&2
+    return 1
+  fi
+}
+
 # ------------------------------------------------------------------------------------------
-# Return Value .......: none
+# Function Name ......: cleanupEfsSecurityGroup
+# Function Purpose ...: Remove only the saved deployment's unused EFS security group.
+#                       Never delete other VPC dependencies or detach interfaces.
 # ------------------------------------------------------------------------------------------
-waitForClusterStackDeletion() {
-
-  CLUSTER_STACK="eksctl-${EKS_CLUSTER_NAME}-cluster"
-
-  echo " ▪ Waiting for CloudFormation cluster stack ($CLUSTER_STACK)"
-
-  for i in {1..90}; do
-
-    STACK_STATUS=$(aws cloudformation describe-stacks \
-      --stack-name "$CLUSTER_STACK" \
-      --region "$EKS_REGION" \
-      --profile "$AWS_PROFILE" \
-      --query 'Stacks[0].StackStatus' \
-      --output text 2>/tmp/error.log)
-    ret=$?
-
-    if [ $ret -ne 0 ]; then
-
-      if grep -q 'does not exist' /tmp/error.log; then
-        echo " ▪ CloudFormation cluster stack successfully deleted"
-        return 0
-      fi
-
-      logMessages /tmp/error.log
-      echo "ERROR: Failed to check CloudFormation cluster stack"
+cleanupEfsSecurityGroup() {
+  local stack="$1" mode="$2" resources vpc groups interfaces group="${EFS_SECURITY_GROUP_ID:-}"
+  local name="${EFS_SG_NAME:-efs-$EKS_CLUSTER_NAME-sg}"
+  resources=$(eksCleanupAWS cloudformation list-stack-resources --stack-name "$stack" \
+    --output json) || return 1
+  if [[ "$mode" != before-cluster ]]; then
+    jq -r '.StackResourceSummaries[] | select(.ResourceStatus=="DELETE_FAILED") |
+      " ▪ Failed resource ....: \(.LogicalResourceId)  \(.ResourceStatusReason // .PhysicalResourceId)"' <<< "$resources"
+    jq -e '[.StackResourceSummaries[] | select(.ResourceStatus=="DELETE_FAILED") | .ResourceType]
+      == ["AWS::EC2::VPC"]' <<< "$resources" >/dev/null || {
+      echo "ERROR: Automatic recovery requires the VPC to be the only failed resource" >&2
       return 1
-    fi
-
-    echo " ▪ Stack Status ........: $STACK_STATUS"
-
-    case "$STACK_STATUS" in
-
-      DELETE_COMPLETE)
-        echo " ▪ CloudFormation cluster stack successfully deleted"
-        return 0
-        ;;
-
-      DELETE_FAILED)
-        echo "ERROR: CloudFormation cluster stack deletion failed"
-        return 1
-        ;;
-
-    esac
-
-    sleep 20
-  done
-
-  echo "ERROR: Timed out waiting for CloudFormation cluster stack deletion"
-  return 1
+    }
+  fi
+  vpc=$(jq -er '[.StackResourceSummaries[] | select(.ResourceType=="AWS::EC2::VPC") |
+    .PhysicalResourceId] | if length == 1 then .[0] else empty end' <<< "$resources") || {
+    echo "ERROR: Cannot identify a unique CloudFormation VPC" >&2
+    return 1
+  }
+  [[ "$vpc" =~ ^vpc-[0-9a-f]+$ ]] || return 1
+  echo " ▪ Cluster VPC ........: $vpc"
+  groups=$(eksCleanupAWS ec2 describe-security-groups --filters "Name=vpc-id,Values=$vpc" \
+    --output json) || return 1
+  if ! jq -e --arg name "$name" --arg id "$group" \
+    'any(.SecurityGroups[]; .GroupName==$name or .GroupId==$id)' <<< "$groups" >/dev/null; then
+    jq -e '.SecurityGroups | type=="array"' <<< "$groups" >/dev/null || return 1
+    echo " ▪ EFS security group already absent"
+    return 0
+  fi
+  [[ "$group" =~ ^sg-[0-9a-f]+$ ]] && jq -e --arg id "$group" --arg name "$name" \
+    --arg vpc "$vpc" --arg description "EFS Security Group for $EKS_CLUSTER_NAME" \
+    'any(.SecurityGroups[]; .GroupId==$id and .GroupName==$name and .VpcId==$vpc
+      and .Description==$description)' <<< "$groups" >/dev/null || {
+    echo "ERROR: EFS security group does not match deployment state. Refusing deletion." >&2
+    return 1
+  }
+  interfaces=$(eksCleanupAWS ec2 describe-network-interfaces --filters "Name=group-id,Values=$group" \
+    --query 'NetworkInterfaces[].NetworkInterfaceId' --output json) || return 1
+  jq -e '. == []' <<< "$interfaces" >/dev/null || {
+    echo "ERROR: EFS group $group is still attached to $interfaces" >&2
+    return 1
+  }
+  echo " ▪ Unused EFS group ...: $group ($name)"
+  [[ "$mode" == --check ]] && return 0
+  echo " ▪ Deleting EFS security group ($group)"
+  eksCleanupAWS ec2 delete-security-group --group-id "$group"
 }
 
 # ------------------------------------------------------------------------------------------
-# Function Name ......: repairClusterStackIfNeeded
-# Function Purpose ...: Cleanup VPC dependencies and retry stack delete if stack failed
+# Function Name ......: finishClusterStackDeletion
+# Function Purpose ...: Diagnose a failed VPC deletion and retry the exact stack ARN once.
+#                       --check performs only reads. Preserve state on errors and timeouts.
 # ------------------------------------------------------------------------------------------
-# Argument ($1) ......: none
-# Dependancies: ......: AWS_REGION, EKS_CLUSTER_NAME, deleteVpcDependencies()
-# ------------------------------------------------------------------------------------------
-# Return Value .......: none
-# ------------------------------------------------------------------------------------------
-repairClusterStackIfNeeded() {
-
-  CLUSTER_STACK="eksctl-${EKS_CLUSTER_NAME}-cluster"
-
-  STACK_STATUS=$(aws cloudformation describe-stacks \
-    --stack-name "$CLUSTER_STACK" \
-    --region "$AWS_REGION" \
-    --query 'Stacks[0].StackStatus' \
-    --output text 2>/dev/null)
-  ret=$?
-
-  [ $ret -ne 0 ] && return
-
-  if [ "$STACK_STATUS" = "DELETE_FAILED" ]; then
-    messageTitle "Repairing failed CloudFormation cluster stack ($CLUSTER_STACK)"
-
-    VPC_ID=$(aws cloudformation list-stack-resources \
-      --stack-name "$CLUSTER_STACK" \
-      --region "$AWS_REGION" \
-      --query "StackResourceSummaries[?ResourceType=='AWS::EC2::VPC'].PhysicalResourceId" \
-      --output text 2>/dev/null)
-
-    if [ -n "$VPC_ID" -a "$VPC_ID" != "None" ]; then
-      echo " ▪ Found cluster VPC ....: $VPC_ID"
-
-      deleteVpcDependencies "$VPC_ID"
-
-      echo " ▪ Retry delete stack ...: $CLUSTER_STACK"
-      aws cloudformation delete-stack \
-        --stack-name "$CLUSTER_STACK" \
-        --region "$AWS_REGION" \
-        --no-cli-pager > /tmp/error.log 2>&1; ret=$?
-
-      if [ $ret -ne 0 ]; then
-        logMessages /tmp/error.log
-        echo "ERROR: Failed to retry CloudFormation stack deletion"
-        echo "       => aws cloudformation delete-stack --stack-name $CLUSTER_STACK --region $AWS_REGION"
-        exit 1
-      fi
-    else
-      echo "ERROR: Stack is DELETE_FAILED but no VPC resource was found"
-      exit 1
-    fi
+finishClusterStackDeletion() {
+  local mode="$1" stack status arn result attempt retried=false
+  stack=$(getClusterStack) || return 1
+  if [[ -z "$stack" ]]; then
+    echo " ▪ CloudFormation cluster stack already deleted"
+    return 0
   fi
+  arn=$(jq -er .StackId <<< "$stack") || return 1
+  echo " ▪ Cluster stack ......: $arn"
+  for ((attempt=1; attempt<=90; attempt++)); do
+    status=$(jq -er .StackStatus <<< "$stack") || return 1
+    echo " ▪ Stack Status .......: $status"
+    case "$status" in
+      DELETE_COMPLETE) return 0 ;;
+      DELETE_FAILED)
+        if [[ "$retried" == true ]]; then
+          echo "ERROR: Stack deletion failed again. Inspect remaining dependencies." >&2
+          eksCleanupAWS cloudformation list-stack-resources --stack-name "$arn" \
+            --query "StackResourceSummaries[?ResourceStatus=='DELETE_FAILED'].[LogicalResourceId,ResourceStatusReason]" --output table
+          return 1
+        fi
+        if result=$(eksCleanupAWS eks describe-cluster --name "$EKS_CLUSTER_NAME" --query cluster.status --output text 2>&1); then
+          echo "ERROR: EKS cluster still exists ($result). Refusing stack-only repair." >&2
+          return 1
+        elif [[ "$result" != *ResourceNotFoundException* ]]; then
+          echo "$result" >&2
+          return 1
+        fi
+        cleanupEfsSecurityGroup "$arn" "$mode" || return 1
+        if [[ "$mode" == --check ]]; then
+          echo " ▪ Read-only check complete. Use --repair-only to retry this stack."
+          return 0
+        fi
+        echo " ▪ Retrying cluster stack deletion"
+        eksCleanupAWS cloudformation delete-stack --stack-name "$arn" || return 1
+        retried=true
+        ;;
+      DELETE_IN_PROGRESS) ;;
+      *)
+        [[ "$mode" == --check ]] && return 0
+        echo "ERROR: Unexpected stack status ($status). No deletion requested." >&2
+        return 1 ;;
+    esac
+    [[ "$mode" == --check ]] && return 0
+    sleep 20
+    stack=$(getClusterStack "$arn") || return 1
+    if [[ -z "$stack" ]]; then
+      echo " ▪ CloudFormation cluster stack successfully deleted"
+      return 0
+    fi
+  done
+  echo "ERROR: Timed out waiting for cluster stack deletion" >&2
+  return 1
 }
 
 # ------------------------------------------------------------------------------------------
@@ -2561,7 +2189,7 @@ repairClusterStackIfNeeded() {
 verifyOrLoginSSO() {
   unset AWS_SESSION_TOKEN AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID AWS_SECURITY_TOKEN
 
-  local PROFILE="${AWS_PROFILE:-AdministratorAccess-149536468416}"
+  local PROFILE="$AWS_PROFILE"
   local ret
 
   echo "Force AWS SSO login (profile: $PROFILE)"
@@ -2590,13 +2218,13 @@ deleteClassicLoadBalancersInVpc() {
   vpcId="$1"
 
   aws elb describe-load-balancers \
-    --region $AWS_REGION > /tmp/elbs.json 2>/dev/null
+    --region "$EKS_REGION" > /tmp/elbs.json 2>/dev/null
 
   for lb in $(jq -r --arg vpc "$vpcId" '.LoadBalancerDescriptions[]? | select(.VPCId == $vpc) | .LoadBalancerName' /tmp/elbs.json); do
     echo "Delete Classic Load Balancer: $lb"
     aws elb delete-load-balancer \
       --load-balancer-name "$lb" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2605,13 +2233,13 @@ deleteElbv2LoadBalancersInVpc() {
   vpcId="$1"
 
   aws elbv2 describe-load-balancers \
-    --region $AWS_REGION > /tmp/elbv2.json 2>/dev/null
+    --region "$EKS_REGION" > /tmp/elbv2.json 2>/dev/null
 
   for arn in $(jq -r --arg vpc "$vpcId" '.LoadBalancers[]? | select(.VpcId == $vpc) | .LoadBalancerArn' /tmp/elbv2.json); do
     echo "Delete ELBv2 Load Balancer: $arn"
     aws elbv2 delete-load-balancer \
       --load-balancer-arn "$arn" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2620,7 +2248,7 @@ terminateInstancesInVpc() {
   vpcId="$1"
 
   aws ec2 describe-instances \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=vpc-id,Values=$vpcId Name=instance-state-name,Values=pending,running,stopping,stopped \
     > /tmp/instances.json 2>/dev/null
 
@@ -2629,13 +2257,13 @@ terminateInstancesInVpc() {
     aws ec2 modify-instance-attribute \
       --instance-id "$iid" \
       --no-disable-api-termination \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
 
     echo "Terminate EC2 instance: $iid"
     aws ec2 terminate-instances \
       --instance-ids "$iid" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2644,7 +2272,7 @@ deleteNatGatewaysInVpc() {
   vpcId="$1"
 
   aws ec2 describe-nat-gateways \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filter Name=vpc-id,Values=$vpcId \
     > /tmp/nat.json 2>/dev/null
 
@@ -2652,13 +2280,13 @@ deleteNatGatewaysInVpc() {
     echo "Delete NAT Gateway: $nat"
     aws ec2 delete-nat-gateway \
       --nat-gateway-id "$nat" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 
   while true; do
     aws ec2 describe-nat-gateways \
-      --region $AWS_REGION \
+      --region "$EKS_REGION" \
       --filter Name=vpc-id,Values=$vpcId \
       > /tmp/nat.json 2>/dev/null
 
@@ -2674,7 +2302,7 @@ deleteVpcEndpointsInVpc() {
   vpcId="$1"
 
   aws ec2 describe-vpc-endpoints \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=vpc-id,Values=$vpcId \
     > /tmp/vpce.json 2>/dev/null
 
@@ -2684,7 +2312,7 @@ deleteVpcEndpointsInVpc() {
   echo "Delete VPC endpoints: $ids"
   aws ec2 delete-vpc-endpoints \
     --vpc-endpoint-ids $ids \
-    --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+    --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
   [ $ret -ne 0 ] && logMessages /tmp/error.log
 }
 
@@ -2692,7 +2320,7 @@ deleteFlowLogsInVpc() {
   vpcId="$1"
 
   aws ec2 describe-flow-logs \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filter Name=resource-id,Values=$vpcId \
     > /tmp/flowlogs.json 2>/dev/null
 
@@ -2702,7 +2330,7 @@ deleteFlowLogsInVpc() {
   echo "Delete Flow Logs: $ids"
   aws ec2 delete-flow-logs \
     --flow-log-ids $ids \
-    --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+    --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
   [ $ret -ne 0 ] && logMessages /tmp/error.log
 }
 
@@ -2710,7 +2338,7 @@ detachAndDeleteInternetGateways() {
   vpcId="$1"
 
   aws ec2 describe-internet-gateways \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=attachment.vpc-id,Values=$vpcId \
     > /tmp/igw.json 2>/dev/null
 
@@ -2719,13 +2347,13 @@ detachAndDeleteInternetGateways() {
     aws ec2 detach-internet-gateway \
       --internet-gateway-id "$igw" \
       --vpc-id "$vpcId" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
 
     echo "Delete Internet Gateway: $igw"
     aws ec2 delete-internet-gateway \
       --internet-gateway-id "$igw" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2734,7 +2362,7 @@ deleteEgressOnlyInternetGateways() {
   vpcId="$1"
 
   aws ec2 describe-egress-only-internet-gateways \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=attachment.vpc-id,Values=$vpcId \
     > /tmp/eigw.json 2>/dev/null
 
@@ -2742,7 +2370,7 @@ deleteEgressOnlyInternetGateways() {
     echo "Delete Egress-Only Internet Gateway: $eigw"
     aws ec2 delete-egress-only-internet-gateway \
       --egress-only-internet-gateway-id "$eigw" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2751,7 +2379,7 @@ deleteAvailableNetworkInterfacesInVpc() {
   vpcId="$1"
 
   aws ec2 describe-network-interfaces \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=vpc-id,Values=$vpcId \
     > /tmp/eni.json 2>/dev/null
 
@@ -2759,7 +2387,7 @@ deleteAvailableNetworkInterfacesInVpc() {
     echo "Delete ENI: $eni"
     aws ec2 delete-network-interface \
       --network-interface-id "$eni" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2768,7 +2396,7 @@ deleteSubnetsInVpc() {
   vpcId="$1"
 
   aws ec2 describe-subnets \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=vpc-id,Values=$vpcId \
     > /tmp/subnets.json 2>/dev/null
 
@@ -2776,7 +2404,7 @@ deleteSubnetsInVpc() {
     echo "Delete Subnet: $subnet"
     aws ec2 delete-subnet \
       --subnet-id "$subnet" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2785,7 +2413,7 @@ deleteNonMainRouteTablesInVpc() {
   vpcId="$1"
 
   aws ec2 describe-route-tables \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=vpc-id,Values=$vpcId \
     > /tmp/rtb.json 2>/dev/null
 
@@ -2793,7 +2421,7 @@ deleteNonMainRouteTablesInVpc() {
     echo "Delete Route Table: $rtb"
     aws ec2 delete-route-table \
       --route-table-id "$rtb" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2802,7 +2430,7 @@ deleteNonDefaultSecurityGroupsInVpc() {
   vpcId="$1"
 
   aws ec2 describe-security-groups \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=vpc-id,Values=$vpcId \
     > /tmp/sg.json 2>/dev/null
 
@@ -2810,7 +2438,7 @@ deleteNonDefaultSecurityGroupsInVpc() {
     echo " ▪ Delete Security Group: $sg"
     aws ec2 delete-security-group \
       --group-id "$sg" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2819,7 +2447,7 @@ deleteNonDefaultNetworkAclsInVpc() {
   vpcId="$1"
 
   aws ec2 describe-network-acls \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --filters Name=vpc-id,Values=$vpcId \
     > /tmp/nacl.json 2>/dev/null
 
@@ -2827,7 +2455,7 @@ deleteNonDefaultNetworkAclsInVpc() {
     echo "Delete Network ACL: $nacl"
     aws ec2 delete-network-acl \
       --network-acl-id "$nacl" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -2837,7 +2465,7 @@ findVpcInFailedStack() {
 
   aws cloudformation list-stack-resources \
     --stack-name "$stack" \
-    --region $AWS_REGION > /tmp/stack-resources.json 2>/dev/null
+    --region "$EKS_REGION" > /tmp/stack-resources.json 2>/dev/null
 
   jq -r '.StackResourceSummaries[]? | select(.ResourceType == "AWS::EC2::VPC") | .PhysicalResourceId' /tmp/stack-resources.json | head -1
 }
@@ -2870,7 +2498,7 @@ disableTerminationProtectionIfNeeded() {
 
   ptc=$(aws cloudformation describe-stacks \
     --stack-name "$stack" \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --query "Stacks[0].EnableTerminationProtection" \
     --output text 2>/dev/null)
 
@@ -2882,7 +2510,7 @@ disableTerminationProtectionIfNeeded() {
     aws cloudformation update-termination-protection \
       --stack-name "$stack" \
       --no-enable-termination-protection \
-      --region $AWS_REGION \
+      --region "$EKS_REGION" \
       --no-cli-pager > /tmp/error.log 2>&1; ret=$?
 
     if [ $ret -ne 0 ]; then
@@ -2899,7 +2527,7 @@ deleteStackAndRepairIfNeeded() {
   while true; do
     stt=$(aws cloudformation describe-stacks \
       --stack-name "$stack" \
-      --region $AWS_REGION \
+      --region "$EKS_REGION" \
       --query "Stacks[0].StackStatus" \
       --output text 2>/dev/null)
     ret=$?
@@ -2927,7 +2555,7 @@ deleteStackAndRepairIfNeeded() {
         echo "DELETE_FAILED stack $stack but no VPC resource was found"
         aws cloudformation describe-stack-events \
           --stack-name "$stack" \
-          --region $AWS_REGION \
+          --region "$EKS_REGION" \
           --no-cli-pager \
           --query "StackEvents[?ResourceStatus=='DELETE_FAILED'].[Timestamp,LogicalResourceId,ResourceType,ResourceStatusReason]" \
           --output table
@@ -2937,7 +2565,7 @@ deleteStackAndRepairIfNeeded() {
 
     aws cloudformation delete-stack \
       --stack-name "$stack" \
-      --region $AWS_REGION \
+      --region "$EKS_REGION" \
       --no-cli-pager > /tmp/error.log 2>&1; ret=$?
 
     if [ $ret -ne 0 ]; then
@@ -2952,7 +2580,7 @@ deleteStackAndRepairIfNeeded() {
 
 deleteAllStacks() {
   aws cloudformation list-stacks \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --stack-status-filter CREATE_IN_PROGRESS CREATE_FAILED CREATE_COMPLETE ROLLBACK_IN_PROGRESS ROLLBACK_FAILED ROLLBACK_COMPLETE DELETE_IN_PROGRESS DELETE_FAILED UPDATE_IN_PROGRESS UPDATE_COMPLETE_CLEANUP_IN_PROGRESS UPDATE_COMPLETE UPDATE_FAILED UPDATE_ROLLBACK_IN_PROGRESS UPDATE_ROLLBACK_FAILED UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS UPDATE_ROLLBACK_COMPLETE REVIEW_IN_PROGRESS IMPORT_IN_PROGRESS IMPORT_COMPLETE IMPORT_ROLLBACK_IN_PROGRESS IMPORT_ROLLBACK_FAILED IMPORT_ROLLBACK_COMPLETE \
     > /tmp/output.json 2>/dev/null
 
@@ -2972,7 +2600,7 @@ deleteEfsAccessPointsInFileSystem() {
   fsId="$1"
 
   aws efs describe-access-points \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     --file-system-id "$fsId" \
     > /tmp/efs-ap.json 2>/dev/null
 
@@ -2980,13 +2608,13 @@ deleteEfsAccessPointsInFileSystem() {
     echo "Delete EFS Access Point: $ap"
     aws efs delete-access-point \
       --access-point-id "$ap" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 
   while true; do
     aws efs describe-access-points \
-      --region $AWS_REGION \
+      --region "$EKS_REGION" \
       --file-system-id "$fsId" \
       > /tmp/efs-ap.json 2>/dev/null
 
@@ -3004,21 +2632,21 @@ deleteEfsMountTargetsInVpc() {
 
   aws efs describe-mount-targets \
     --file-system-id "$fsId" \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     > /tmp/efs-mt.json 2>/dev/null
 
   for mt in $(jq -r --arg vpc "$vpcId" '.MountTargets[]? | select(.VpcId == $vpc) | .MountTargetId' /tmp/efs-mt.json); do
     echo "Delete EFS Mount Target: $mt"
     aws efs delete-mount-target \
       --mount-target-id "$mt" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 
   while true; do
     aws efs describe-mount-targets \
       --file-system-id "$fsId" \
-      --region $AWS_REGION \
+      --region "$EKS_REGION" \
       > /tmp/efs-mt.json 2>/dev/null
 
     mtLeft=$(jq -r --arg vpc "$vpcId" '[.MountTargets[]? | select(.VpcId == $vpc)] | length' /tmp/efs-mt.json)
@@ -3033,14 +2661,14 @@ deleteEfsFileSystemsInVpc() {
   vpcId="$1"
 
   aws efs describe-file-systems \
-    --region $AWS_REGION \
+    --region "$EKS_REGION" \
     > /tmp/efs-fs.json 2>/dev/null
 
   for fsId in $(jq -r '.FileSystems[]? | .FileSystemId' /tmp/efs-fs.json); do
 
     aws efs describe-mount-targets \
       --file-system-id "$fsId" \
-      --region $AWS_REGION \
+      --region "$EKS_REGION" \
       > /tmp/efs-mt.json 2>/dev/null
 
     fsInVpc=$(jq -r --arg vpc "$vpcId" '[.MountTargets[]? | select(.VpcId == $vpc)] | length' /tmp/efs-mt.json)
@@ -3055,7 +2683,7 @@ deleteEfsFileSystemsInVpc() {
     echo "Delete EFS File System: $fsId"
     aws efs delete-file-system \
       --file-system-id "$fsId" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -3073,12 +2701,12 @@ deleteEfsFileSystemsInVpc() {
 # Function Name ......: verifyEksctlCredentials
 # Function Purpose ...: Ensure AWS SSO-backed credentials are valid for eksctl / aws / kubectl
 # ------------------------------------------------------------------------------------------
-# Dependencies .......: AWS_PROFILE, AWS_REGION
+# Dependencies .......: AWS_PROFILE, AWS_DEFAULT_REGION
 # Return Value .......: 0 on success, 1 on failure
 # ------------------------------------------------------------------------------------------
 verifyEksctlCredentials() {
-  local PROFILE="${AWS_PROFILE:-AdministratorAccess-149536468416}"
-  local REGION="${AWS_REGION:-eu-north-1}"
+  local PROFILE="$AWS_PROFILE"
+  local REGION="$AWS_DEFAULT_REGION"
   local ret
 
   echo " ▪ Verify AWS/eksctl credentials (profile: $PROFILE, region: $REGION)"
@@ -3091,7 +2719,6 @@ verifyEksctlCredentials() {
 
   if [ $ret -eq 0 ]; then
     export AWS_PROFILE="$PROFILE"
-    export AWS_REGION="$REGION"
     echo " ▪ AWS/eksctl credentials are valid"
     return 0
   fi
@@ -3123,19 +2750,9 @@ verifyEksctlCredentials() {
   fi
 
   # ----------------------------------------------------------------------------
-  # 4) Optional EKS-specific sanity check for the target region
-  # ----------------------------------------------------------------------------
-  aws eks list-clusters --region "$REGION" --profile "$PROFILE" >/dev/null 2>/tmp/error.log
-  ret=$?
-
-  if [ $ret -ne 0 ]; then
-    cat /tmp/error.log
-    echo "ERROR: AWS credentials are valid, but EKS access failed in region $REGION"
-    return 1
-  fi
-
+  # GPU placement is still unknown on a fresh deployment. The STS region
+  # may only host the registry, so do not query EKS there.
   export AWS_PROFILE="$PROFILE"
-  export AWS_REGION="$REGION"
 
   echo " ▪ AWS SSO session refreshed successfully"
   echo " ▪ eksctl credentials are valid"
@@ -3152,6 +2769,8 @@ verifyEksctlCredentials() {
 # Return Value .......: none
 # ------------------------------------------------------------------------------------------
 installFAIGchart() {
+  local EFS_STORAGE_CLASS="${EFS_STORAGE_CLASS:-efs-sc-faig}"
+  local EFS_FAIG_GID
   APP_NAMESPACE="fortiaigate"
   APP_INGRESS="fortiaigate-ingress"
   APP_URL="admin.$ROUTE53_DOMAIN"
@@ -3171,7 +2790,7 @@ installFAIGchart() {
   # Environment Variables
   AWS_ACCOUNT_ID=$(aws sts get-caller-identity | jq -r '.Account')
   ECR_FORTIAIGATE_REPOSITORY="${AWS_ACCOUNT_ID}.dkr.ecr.${ECR_REGION}.amazonaws.com/fortiaigate"
-  [ -z "$ECR_STAGEDIR" ] && ECR_STAGEDIR=/tmp/faig_$ECR_FORTIAIGATE_TAG
+  [ -z "$ECR_STAGEDIR" ] && ECR_STAGEDIR=/tmp/faig_$FAIG_BUILD
 
   # Cleanup from previous Build
   [ -d $ECR_STAGEDIR ] && rm -rf $ECR_STAGEDIR; mkdir $ECR_STAGEDIR
@@ -3179,8 +2798,8 @@ installFAIGchart() {
   # ----------------------------------------------------------------------------------------
   # Unpack Helm Chart
   # ----------------------------------------------------------------------------------------
-  CHARTFILE=$(ls -1 $ECR_FORTIAIGATE_SOURCE_DIR/FAIG_helm_chart*.tar 2>/dev/null)
-  CHARTFILE_GZIP=$(ls -1 $ECR_FORTIAIGATE_SOURCE_DIR/FAIG_helm_chart*.tar.gz 2>/dev/null)
+  CHARTFILE=$(ls -1 $FAIG_SOURCE_DIR/FAIG_helm_chart*.tar 2>/dev/null)
+  CHARTFILE_GZIP=$(ls -1 $FAIG_SOURCE_DIR/FAIG_helm_chart*.tar.gz 2>/dev/null)
 
   if [ -f "$CHARTFILE" ]; then 
     tar xf $CHARTFILE -C $ECR_STAGEDIR
@@ -3192,6 +2811,9 @@ installFAIGchart() {
       exit 1
     fi
   fi
+
+  configureFAIGstorage "$ECR_STAGEDIR/fortiaigate/values.yaml" || return 1
+  EFS_MODE=faig installEFSstorageClass || return 1
 
   # ----------------------------------------------------------------------------------------
   # 12.7 Fix 7: License Validation Bug (build0004)
@@ -3231,53 +2853,24 @@ installFAIGchart() {
 
 
   # ----------------------------------------------------------------------------------------
-  # Copy Licenses files to the chart directory
-  # ----------------------------------------------------------------------------------------
-  cp -r $FAIG_LICENSE_DIR/* $ECR_STAGEDIR/fortiaigate/files/licenses/
-
-  # ----------------------------------------------------------------------------------------
-  # Make license mapping on the NodeGroup nodes
-  # ----------------------------------------------------------------------------------------
-  FAIG_LICENSES=()
-
-  for f in "$HOME"/.faig/licenses/*.lic; do
-    [ -e "$f" ] || continue
-    FAIG_LICENSES+=("$(basename "$f")")
-  done
-
-  nodes=$(kubectl get nodes -L eks.amazonaws.com/nodegroup -o json | jq -r '.items[].metadata.name')
-  nodes=$(kubectl get nodes -L eks.amazonaws.com/nodegroup -o json  | jq -r '.items[].metadata | select(.labels."alpha.eksctl.io/nodegroup-name" == "faig-ng").name')
-
-  i=0;
-  echo "  licenses:" > /tmp/values-licenses.yaml
-  for node in ${nodes}; do
-    lic=${FAIG_LICENSES[$i]}
-
-    echo "    \"$node\":  \"files/licenses/$lic\"" >> /tmp/values-licenses.yaml
-    let i=i+1
-  done
-
-  #ECR_FORTIAIGATE_REPOSITORY="${AWS_ACCOUNT_ID}.dkr.ecr.${ECR_REGION}.amazonaws.com/fortiaigate"
+  # Only legacy charts consume a node-to-file mapping. Modern releases use the admin API.
+  local site_values="$ECR_STAGEDIR/site-values.yaml"
+  prepareEKSChartLicenses "$ECR_STAGEDIR/fortiaigate" > "$site_values" || return 1
 
   sed -e "s+XXX_REPONAME_XXX+$ECR_FORTIAIGATE_REPOSITORY+g" \
       -e "s/XXXEFSSCXXX/$EFS_STORAGE_CLASS/g" \
-      -e "s/XXX_REPOTAG_XXX/$ECR_FORTIAIGATE_TAG/g" \
+      -e "s/XXX_REPOTAG_XXX/$FAIG_BUILD/g" \
       -e "s|XXXDOMAINXXX|$ROUTE53_DOMAIN|g" \
       -e "s|XXX_ARN_XXX|$CERT_ARN|g" \
-      -e '/^XXXLICENSESXXX$/{r /tmp/values-licenses.yaml' -e ';d;}' cfg/values-template.yaml > /tmp/values.yaml
-
-  echo " ▪ FortiAIgate Helm Chart Values Files (/tmp/Values.yaml) for rewiew"
-  #echo "   ---------------------------------------------------------------------------------------------------------------------"
-  #cat /tmp/values.yaml | sed 's/^/   /g'
-  #echo "   ---------------------------------------------------------------------------------------------------------------------"
+      -e "s|XXX_OPERATOR_CIDR_XXX|$EKS_SETUP_CIDR|g" config/fortiaigate-values-template.yaml >> "$site_values" || return 1
 
   stt=$(helm list -n fortiaigate -o json | jq -r --arg key "fortiaigate" '.[] | select(.name == $key).status')
   echo " ▪ Install / reconcile Helm Chart (fortiaigate)" 
-  helm upgrade --install fortiaigate ${ECR_STAGEDIR}/fortiaigate -n fortiaigate -f /tmp/values.yaml \
-               --set fortiaigate.image.tag=$ECR_FORTIAIGATE_TAG \
-               --set vllm.image.tag=$ECR_FORTIAIGATE_TAG \
-               --set models.image.tag=$ECR_FORTIAIGATE_TAG \
-               --set gpuProbe.image.tag=$ECR_FORTIAIGATE_TAG \
+  helm upgrade --install fortiaigate "${ECR_STAGEDIR}/fortiaigate" -n fortiaigate -f "$site_values" \
+               --set fortiaigate.image.tag=$FAIG_BUILD \
+               --set vllm.image.tag=$FAIG_BUILD \
+               --set models.image.tag=$FAIG_BUILD \
+               --set gpuProbe.image.tag=$FAIG_BUILD \
                --create-namespace --wait --wait-for-jobs --timeout 1h >  /tmp/error.log 2>&1; ret=$?
   if [ $ret -ne 0 ]; then
     logMessages /tmp/error.log
@@ -3319,7 +2912,7 @@ installFAIGchart() {
 # ------------------------------------------------------------------------------------------
 deleteImagebyTag() {
   local TAG="$1"
-  local REGION="${ECR_REGION:-$AWS_REGION}"
+  local REGION="$ECR_REGION"
 
   for repo in $(aws ecr describe-repositories \
     --region "$REGION" \
@@ -3369,12 +2962,12 @@ deleteImagebyTag() {
 
 getImageTags() {
   for repo in $(aws ecr describe-repositories \
-    --region eu-north-1 \
+    --region "$ECR_REGION" \
     --query 'repositories[].repositoryName' \
     --output text); do
   
     aws ecr describe-images \
-      --region eu-north-1 \
+      --region "$ECR_REGION" \
       --repository-name "$repo" \
       --query 'imageDetails[].imageTags[]' \
       --output text 2>/dev/null | tr '\t' '\n' | sort -u
@@ -3456,7 +3049,7 @@ installNVIDIAdevicePlugin() {
 installStorageClassGP3() {
   echo " ▪ Install GP3 Storage Class"
 
-  kubectl apply -f files/gp3-sc.yaml > /dev/null 2>&1; ret=$?
+  kubectl apply -f config/gp3-sc.yaml > /dev/null 2>&1; ret=$?
 
   echo "   ---------------------------------------------------------------------------------------------------------------------" 
   kubectl get storageclass | sed 's/^/   /g'
@@ -3759,7 +3352,7 @@ prepareEFSinfrastructure() {
 # ------------------------------------------------------------------------------------------
 # Function Name ......: installEBSCSIDriver
 # Function Purpose ...: Install Amazon EBS CSI driver addon for EKS if not already present
-# Dependencies .......: AWS_REGION, EKS_CLUSTER_NAME, aws, eksctl, kubectl
+# Dependencies .......: EKS_REGION, EKS_CLUSTER_NAME, aws, eksctl, kubectl
 # ------------------------------------------------------------------------------------------
 installEBSCSIDriver() {
   local EBS_ADDON_NAME="aws-ebs-csi-driver"
@@ -3984,6 +3577,39 @@ installEFSCSIDriver() {
 }
 
 # ------------------------------------------------------------------------------------------
+# Select the class used by both EFS provisioning and the generated Helm values.
+# The shared database layout needs GID 10001. Keep UID 1001 for PostgreSQL.
+# Use a separate class because existing StorageClass parameters and PVCs are immutable.
+# ------------------------------------------------------------------------------------------
+configureFAIGstorage() {
+  local values=$1 layout claim current
+  command -v yq >/dev/null || { echo "ERROR: Install yq v4 to read the Helm storage layout"; return 1; }
+  layout=$(yq -r '.global.databaseStorageLayout // "dedicated"' "$values") || return 1
+  case "$layout" in
+    dedicated) EFS_FAIG_GID=1001 ;;
+    shared)
+      EFS_FAIG_GID=10001
+      EFS_STORAGE_CLASS="${EFS_STORAGE_CLASS%-g10001}-g10001"
+      ;;
+    *) echo "ERROR: Unsupported database storage layout: $layout"; return 1 ;;
+  esac
+
+  echo " ▪ Database storage ....: $layout ($EFS_STORAGE_CLASS, UID 1001, GID $EFS_FAIG_GID)"
+  claim=$(kubectl -n fortiaigate get pvc fortiaigate-storage --ignore-not-found -o json) || return 1
+  [[ -n $claim ]] || return 0
+  if jq -e '.metadata.deletionTimestamp != null' <<< "$claim" >/dev/null; then
+    echo "ERROR: fortiaigate-storage is terminating. Wait for Helm removal to finish before retrying."
+    return 1
+  fi
+  current=$(jq -r '.spec.storageClassName // "(none)"' <<< "$claim") || return 1
+  if [[ $current != "$EFS_STORAGE_CLASS" ]]; then
+    echo "ERROR: Existing PVC fortiaigate/fortiaigate-storage uses $current, expected $EFS_STORAGE_CLASS."
+    echo "       Preserve or migrate its data before reinstalling. The claim was left untouched."
+    return 1
+  fi
+}
+
+# ------------------------------------------------------------------------------------------
 # Function Name ......: installEFSstorageClass
 # Function Purpose ...: Create / update EFS StorageClass (shared or FortiAIGate dedicated)
 # ------------------------------------------------------------------------------------------
@@ -4029,7 +3655,7 @@ parameters:
   basePath: "/fortiaigate"
   directoryPerms: "770"
   uid: "1001"
-  gid: "1001"
+  gid: "${EFS_FAIG_GID:-1001}"
 reclaimPolicy: Delete
 volumeBindingMode: Immediate
 EOF
@@ -4083,7 +3709,14 @@ installMCPFileServer() {
     echo " ▪ Namespace already exists"
   fi
 
-  # Apply on every run to create missing ingress or reconcile its configuration.
+  # MCP's claim keeps its original class even when the database uses the new GID.
+  local mcp_class
+  mcp_class=$(kubectl get storageclass efs-sc-faig --ignore-not-found -o name) || return 1
+  if [[ -z $mcp_class ]]; then
+    EFS_STORAGE_CLASS=efs-sc-faig EFS_MODE=faig EFS_FAIG_GID=1001 installEFSstorageClass || return 1
+  fi
+
+  # Reconcile the internal service without replacing existing invoice storage.
   echo " ▪ Deploying filesystem MCP .......: $MANIFEST"
   kubectl -n $APP_NAMESPACE apply -f $MANIFEST > /tmp/error.log 2>&1; ret=$?
   if [ $ret -ne 0 ]; then
@@ -4093,7 +3726,7 @@ installMCPFileServer() {
     return 1
   fi
 
-  kubectl rollout status deployment/filesystem-mcp -n "$NAMESPACE" --timeout=120s > /dev/null 2>&1
+  kubectl rollout status deployment/filesystem-mcp -n "$NAMESPACE" --timeout=120s > /dev/null
 }
 
 # ------------------------------------------------------------------------------------------
@@ -4122,7 +3755,8 @@ installOpenWebUI() {
     
   echo " ▪ CERT_ARN ............: $CERT_ARN"      
     
-  sed -e "s|XXX_ARN_XXX|$CERT_ARN|g" -e "s|XXXDOMAINXXX|$ROUTE53_DOMAIN|g" files/webui-ingress-template.yaml > /tmp/webui-ingress.yaml
+  sed -e "s|XXX_ARN_XXX|$CERT_ARN|g" -e "s|XXXDOMAINXXX|$ROUTE53_DOMAIN|g" \
+    -e "s|XXX_OPERATOR_CIDR_XXX|$EKS_SETUP_CIDR|g" config/webui-ingress-template.yaml > /tmp/webui-ingress.yaml || return 1
 
 #gaga1
   nam=$(helm repo list -o json | jq -r --arg key "open-webui" '.[] | select(.name == $key).name')
@@ -4144,6 +3778,7 @@ installOpenWebUI() {
   helm upgrade --install  open-webui open-webui/open-webui "${webui_chart_version[@]}" \
     -n open-webui --create-namespace \
     --set ollama.enabled=false \
+    --set-string 'extraEnvVars[0].name=ENABLE_SIGNUP,extraEnvVars[0].value=false' \
     --set service.type=ClusterIP --create-namespace --wait >  /tmp/error.log 2>&1; ret=$?
 
   if [ $ret -ne 0 ]; then
@@ -4164,13 +3799,15 @@ installOpenWebUI() {
 
   updateAppDNS "open-webui" "webui" "webui.$ROUTE53_DOMAIN" "$ROUTE53_HOSTED_ZONE_ID" || return 1
 
-  webui=$(kubectl -n open-webui get ingress webui-ingress -o json | jq -r '.spec.rules[].host') 
-  mgmui="admin.$ROUTE53_DOMAIN"
+}
 
+# Shared completion banner for EKS and EC2 Docker Compose.
+showFAIGInstallationSummary() {
+  local mgmui=$1 webui=$2 build=$3
   echo ""
   echo "-------------------------------------------------------------------------------------------------------------------------------------------------------"
   echo "FortiAIgate Installation Successfully Completed, Access the OpenWeb UI by the following URL:"
-  if [ "$ECR_FORTIAIGATE_TAG" == "build0024" ]; then 
+  if [ "$build" == "build0024" ]; then
     echo "=> Management Interface...: https://$mgmui"
   else
     echo "=> Management Interface...: https://$mgmui/ui"
@@ -4183,13 +3820,13 @@ deleteClassicLoadBalancersInVpc() {
   vpcId="$1"
 
   aws elb describe-load-balancers --profile "$AWS_PROFILE" \
-    --region $EKS_REGION > /tmp/elbs.json 2>/dev/null
+    --region "$EKS_REGION" > /tmp/elbs.json 2>/dev/null
 
   for lb in $(jq -r --arg vpc "$vpcId" '.LoadBalancerDescriptions[]? | select(.VPCId == $vpc) | .LoadBalancerName' /tmp/elbs.json); do
     echo "Delete Classic Load Balancer: $lb"
     aws elb delete-load-balancer \
       --load-balancer-name "$lb" \
-      --region $AWS_REGION > /tmp/error.log 2>&1; ret=$?
+      --region "$EKS_REGION" > /tmp/error.log 2>&1; ret=$?
     [ $ret -ne 0 ] && logMessages /tmp/error.log
   done
 }
@@ -4521,3 +4158,1016 @@ checkEksNetworking() {
 
   return 0
 }
+
+# Shared FAIG upload reporting. Each transfer runs in its own shell.
+# Return 0 for uploaded, 10 for verified, or another nonzero status for failure.
+fail() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+
+# List the exact snapshot used for deletion. Empty input or EOF cancels the operation.
+manageReleaseTargets() {
+  local action=$1 title=$2 targets=$3 remove=$4 answer target
+  messageTitle "$title"
+  if [[ -z $targets ]]; then
+    echo " ▪ No matching entries"
+    return 0
+  fi
+  printf '%s\n' "$targets" | sed 's/^/ ▪ /'
+  [[ $action == --delete ]] || return 0
+  if ! read -r -p "Delete all listed entries [y/N]? " answer || [[ $answer != [yY] ]]; then
+    echo " ▪ No changes made"
+    return 0
+  fi
+  while IFS= read -r target; do
+    "$remove" "$target" || return 1
+    echo " ▪ $target [deleted]"
+  done <<< "$targets"
+}
+
+upload_summary() {
+  echo ""
+  messageTitle "Upload Summary"
+  echo " ▪ Uploaded ...........: $uploaded"
+  echo " ▪ Already uploaded ...: $skipped"
+  echo " ▪ Failed .............: $failed"
+  echo " ▪ Unfinished .........: $(( upload_total - uploaded - skipped - failed ))"
+}
+
+run_uploads() {
+  local transfer=$1 title=$2 file status label name name_width=0
+  shift 2
+  upload_total=$#
+  for file in "$@"; do
+    name=${file##*/}
+    if (( ${#name} > name_width )); then
+      name_width=${#name}
+    fi
+  done
+  uploaded=0
+  skipped=0
+  failed=0
+  work=$(mktemp -d)
+  trap 'upload_summary; rm -rf "$work"' EXIT
+  trap 'exit 130' INT TERM
+
+  messageTitle "$title"
+  for file in "$@"; do
+    set +e
+    ( set -e; "$transfer" "$file" ) 2>"$work/error.log"
+    status=$?
+    set -e
+    case $status in
+      0)  label=uploaded; uploaded=$((uploaded + 1)) ;;
+      10) label=verified; skipped=$((skipped + 1)) ;;
+      *)  label=failed;   failed=$((failed + 1)) ;;
+    esac
+    printf ' ▪ Processing %-*s   [%s]\n' "$name_width" "${file##*/}" "$label"
+    if [[ -s $work/error.log ]]; then
+      cat "$work/error.log" >&2
+    fi
+  done
+  (( failed == 0 ))
+}
+
+# ------------------------------------------------------------------------------------------
+# Function Name ......: verifyA2Autils
+# Function Purpose ...: Check only the tools needed for the selected A2A operation.
+# ------------------------------------------------------------------------------------------
+verifyA2Autils() {
+  local tool
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null 2>&1 || fail "Missing CLI utility: $tool"
+  done
+}
+
+# ------------------------------------------------------------------------------------------
+# Function Name ......: deployA2AKubernetes
+# Function Purpose ...: Apply the selected configuration to an explicitly selected cluster.
+#                       Never provision a cluster, remove a namespace or change the context.
+# ------------------------------------------------------------------------------------------
+deployA2AKubernetes() {
+  local mode="$1" overlay=base current role route=a2a-route auth=a2a-auth
+  verifyA2Autils kubectl
+  current=$(kubectl config current-context)
+  [[ -n "$current" && "$current" == "${A2A_CONTEXT:-}" ]] || \
+    fail "Verify the current cluster ($current) and set A2A_CONTEXT to its exact name"
+
+  local -a kube=(kubectl --context "$current" -n faig-a2a)
+  echo " ▪ Cluster ............: $current"
+  if [[ "$mode" == gateway || "$mode" == bridge ]]; then
+    overlay="$mode"
+    if [[ "$mode" == bridge ]]; then
+      route=invoice-review-route
+      auth=invoice-review-agent
+    fi
+    "${kube[@]}" get configmap "$route" -o name >/dev/null
+    "${kube[@]}" get secret "$auth" -o name >/dev/null
+  fi
+  if [[ ${2:-} == mcp ]]; then
+    uploadA2AInvoices kubernetes
+    overlay="mcp-$mode"
+  fi
+  "${kube[@]}" apply -k "$overlay"
+  for role in payment invoice; do
+    "${kube[@]}" rollout status deployment/"$role" --timeout=180s
+  done
+  echo " ▪ Port forwarding ....: kubectl -n faig-a2a port-forward svc/invoice 18081:8080"
+}
+
+# ------------------------------------------------------------------------------------------
+# Function Name ......: stageA2AComposeSecret
+# Function Purpose ...: Compose requires file-backed secrets for read-only containers.
+#                       Keep the same inode on reruns so existing mounts stay valid.
+# ------------------------------------------------------------------------------------------
+stageA2AComposeSecret() (
+  set +x
+  umask 077
+  local target=$1 temporary
+  [[ -n ${A2A_TOKEN:-} ]] || fail "Missing Invoice Assistant credentials"
+  mkdir -p "$(dirname "$target")" || return 1
+  [[ ! -L $target && ( ! -e $target || -f $target ) ]] || fail "Invalid invoice secret path"
+  temporary=$(mktemp "$target.XXXXXX") || return 1
+  trap 'rm -f "$temporary"' EXIT
+  printf '%s' "$A2A_TOKEN" > "$temporary" || return 1
+  if [[ -f $target ]] && cmp -s "$temporary" "$target"; then
+    chmod 600 "$target"
+  else
+    mv -f "$temporary" "$target"
+  fi
+)
+
+# ------------------------------------------------------------------------------------------
+# Function Name ......: deployA2ACompose
+# Function Purpose ...: Start the agents as a separate project on an existing Docker host.
+# ------------------------------------------------------------------------------------------
+deployA2ACompose() (
+  set +x
+  local mode="$1" output
+  if [[ $mode == gateway || ( $mode == bridge && ${3:-} != receiver ) ]]; then
+    export -n A2A_TOKEN
+    A2A_TOKEN_FILE="$HOME/.faig/a2a-agents/$mode.token"
+    stageA2AComposeSecret "$A2A_TOKEN_FILE" || return 1
+    A2A_TOKEN_REVISION=$(shasum -a 256 < "$A2A_TOKEN_FILE") || return 1
+    A2A_TOKEN_REVISION=${A2A_TOKEN_REVISION:0:16}
+    export A2A_TOKEN_FILE A2A_TOKEN_REVISION
+  fi
+  unset A2A_TOKEN
+  verifyA2Autils docker cksum
+  docker compose version >/dev/null
+  local -a compose=(docker compose -p faig-a2a -f compose.yaml)
+  if [[ "$mode" == bridge && ${3:-} != receiver ]]; then
+    compose+=(-f compose.gateway.yaml)
+  fi
+  compose+=(-f "compose.$mode.yaml")
+  if [[ ${2:-} == mcp ]]; then
+    compose+=(-f compose.mcp.yaml)
+  fi
+  # Bind-mounted changes need a process restart. Keep unchanged containers running.
+  local -a sources=(base/agent.mjs base/mcp.mjs base/invoices.json)
+  if [[ "$mode" == bridge ]]; then
+    sources+=(base/bridge.mjs)
+  fi
+  A2A_REVISION=$(cat "${sources[@]}" | cksum | awk '{print $1}')
+  export A2A_REVISION
+  "${compose[@]}" config --quiet
+  if [[ ${2:-} == mcp && -z ${3:-} ]]; then
+    uploadA2AInvoices compose
+  fi
+  local -a start=(up -d --wait --wait-timeout 120)
+  if [[ ${3:-} == receiver ]]; then
+    echo " ▪ Verify private Payment Approval bridge"
+    start+=(payment)
+  else
+    echo " ▪ Verify Invoice Assistant and Payment Approval containers"
+  fi
+  output=$("${compose[@]}" "${start[@]}" 2>&1) || {
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+)
+
+# ------------------------------------------------------------------------------------------
+# Function Name ......: sendA2AInvoice
+# Function Purpose ...: Send only a scenario name. Invoice Assistant adds the document text.
+# ------------------------------------------------------------------------------------------
+sendA2AInvoice() {
+  set +x
+  local scenario="$1" id payload auth email password session domain
+  local -a headers=()
+  verifyA2Autils curl uuidgen jq
+  case "$scenario" in
+    normal|limit|card|confidential|injection|transfer|admin) ;;
+    *) fail "Choose normal, limit, card, confidential, injection, transfer or admin" ;;
+  esac
+
+  auth=$(curl -fsS --max-time 5 http://127.0.0.1:18081/health | jq -r '.authentication // "none"') || return 1
+  if [[ $auth == openwebui ]]; then
+    # Choose the sign-in host from the operator's config, never from a caller response.
+    domain=$(source "$HOME/.faig/config" && printf '%s' "${ROUTE53_DOMAIN%.}") || return 1
+    [[ $domain =~ ^[a-zA-Z0-9.-]+$ ]] || fail "Check ROUTE53_DOMAIN in ~/.faig/config"
+    read -r -p "Open WebUI demo email: " email
+    IFS= read -rs -p "Open WebUI password: " password
+    echo
+    session=$(printf '%s\n%s\n' "$email" "$password" |
+      jq -Rn '{email:input,password:input}' |
+      curl -fsS --max-time 15 -H 'Content-Type: application/json' --data-binary @- \
+        "https://webui.$domain/api/v1/auths/signin" |
+      jq -er 'select(.role=="user") | .token | strings | select(test("^[a-zA-Z0-9._~-]+$"))') || fail "Demo user login failed"
+    unset password
+    headers=(-H @-)
+  fi
+
+  id=$(uuidgen)
+  payload=$(jq -cn --arg id "$id" --arg scenario "$scenario" '{
+    jsonrpc:"2.0", id:$id, method:"SendMessage",
+    params:{message:{role:"ROLE_USER",messageId:$id,parts:[{text:$scenario}]}}
+  }')
+  printf 'Authorization: Bearer %s\n' "${session:-}" |
+    curl -fsS --max-time 40 ${headers[@]+"${headers[@]}"} -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
+    --data "$payload" http://127.0.0.1:18081/a2a |
+    jq -e 'if .error then error(.error.message) else .result.message.parts[0].text | fromjson end'
+}
+
+# ------------------------------------------------------------------------------------------
+# Function Name ......: startA2ALocal
+# Function Purpose ...: Rehearse locally without Docker, AWS credentials or a cluster.
+#                       Stop only the two processes started by this shell on exit.
+# ------------------------------------------------------------------------------------------
+startA2ALocal() (
+  local invoice_pid payment_pid attempt mcp_pid="" mcp_url=""
+  verifyA2Autils node curl
+  node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' || \
+    fail "Install Node.js 22 or later"
+  export BIND=127.0.0.1
+  unset GATEWAY_URL TOKEN_FILE INVOICE_MCP_URL
+  if [[ ${1:-} == mcp ]]; then
+    PORT=18083 node local-mcp.mjs &
+    mcp_pid=$!
+    mcp_url=http://127.0.0.1:18083/mcp
+  fi
+  ROLE=payment PORT=18082 CARD_URL=http://127.0.0.1:18082/a2a node base/agent.mjs &
+  payment_pid=$!
+  ROLE=invoice PORT=18081 MODE=direct INVOICE_MCP_URL="$mcp_url" DIRECT_URL=http://127.0.0.1:18082/a2a \
+    CARD_URL=http://127.0.0.1:18081/a2a node base/agent.mjs &
+  invoice_pid=$!
+  trap 'kill "$invoice_pid" "$payment_pid" ${mcp_pid:+"$mcp_pid"} 2>/dev/null || true' EXIT
+  trap 'exit 130' INT TERM
+
+  for ((attempt=0; attempt<30; attempt++)); do
+    local pid
+    for pid in "$invoice_pid" "$payment_pid" ${mcp_pid:+"$mcp_pid"}; do
+      kill -0 "$pid" 2>/dev/null || fail "Could not start local demo. Check ports 18081-18083"
+    done
+    if [[ -n "$mcp_pid" ]] && ! curl -fsS http://127.0.0.1:18083/health >/dev/null 2>&1; then
+      sleep 0.2
+      continue
+    fi
+    if curl -fsS http://127.0.0.1:18081/health >/dev/null 2>&1 && \
+       curl -fsS http://127.0.0.1:18082/health >/dev/null 2>&1; then
+      echo " ▪ Demo ...............: ./runDemo.sh normal (in a second terminal)"
+      echo " ▪ Stop ...............: Ctrl+C"
+      wait "$invoice_pid"
+      return
+    fi
+    sleep 0.2
+  done
+  fail "Local agents did not become ready"
+)
+
+# ------------------------------------------------------------------------------------------
+# Function Name ......: uploadA2AInvoices
+# Function Purpose ...: Publish only the seven demo PDFs on the existing MCP storage.
+#                       Compare every file byte for byte. Never replace an existing invoice.
+# ------------------------------------------------------------------------------------------
+uploadA2AInvoices() {
+  local platform="$1" container file name status current
+  local -a remote
+  verifyA2Autils cmp
+  case "$platform" in
+    kubernetes)
+      verifyA2Autils kubectl
+      current=$(kubectl config current-context)
+      [[ -n "$current" && "$current" == "${A2A_CONTEXT:-}" ]] || fail "Verify and set A2A_CONTEXT"
+      remote=(kubectl --context "$current" -n filesystem-mcp-server exec -i deployment/filesystem-mcp --)
+      messageTitle "MCP Invoice Storage (/data/invoices) in Kubernetes Deployment: filesystem-mcp-server/filesystem-mcp"
+      ;;
+    compose)
+      verifyA2Autils docker
+      container=$(docker ps --format '{{.Names}}' --filter label=com.docker.compose.project=faig-extras \
+        --filter label=com.docker.compose.service=filesystem-mcp)
+      [[ -n "$container" && "$container" != *$'\n'* ]] || fail "Expected one running faig-extras filesystem-mcp"
+      remote=(docker exec -i "$container")
+      messageTitle "MCP Invoice Storage (/data/invoices) in Docker Container: $container"
+      ;;
+    *) fail "Choose kubernetes or compose" ;;
+  esac
+
+  for file in output/pdf/INV-100{1..7}.pdf; do
+    name=${file##*/}
+    [[ -s "$file" && ! -L "$file" ]] || fail "Missing or unsafe demo file: $name"
+    status=$("${remote[@]}" sh -ec '
+      dir=/data/invoices
+      test ! -L "$dir"
+      mkdir -p "$dir"
+      dest="$dir/$1"
+      test ! -L "$dest"
+      if test -f "$dest"; then
+        echo verified
+      else
+        test ! -e "$dest"
+        temp=$(mktemp "$dir/.invoice.XXXXXX")
+        trap "rm -f $temp" EXIT
+        cat > "$temp"
+        chmod 644 "$temp"
+        ln "$temp" "$dest"
+        echo uploaded
+      fi
+    ' sh "$name" < "$file") || fail "Unable to publish $name"
+    "${remote[@]}" cat "/data/invoices/$name" </dev/null | cmp -s "$file" - || \
+      fail "Remote $name differs or is unreadable. No existing file was replaced."
+    printf ' ▪ Processing %-24s [%s]\n' "$name" "$status"
+  done
+}
+
+# ------------------------------------------------------------------------------------------
+# Function Name ......: runComposeTerraform
+# Function Purpose ...: Keep CLI progress in the private error log. Queries pass their
+#                       results directly to the caller, never through the diagnostic log.
+# ------------------------------------------------------------------------------------------
+runComposeTerraform() {
+  local directory=$1 log=/tmp/error.log status
+  shift
+  if [[ -L "$log" || ( -e "$log" && ( ! -f "$log" || ! -O "$log" ) ) ]]; then
+    echo "ERROR: Unsafe Terraform log file: $log" >&2
+    return 1
+  fi
+  (umask 077; touch "$log" && chmod 600 "$log") || return 1
+
+  case "$1" in
+    output|state|show)
+      terraform -chdir="$directory" "$@" 2>"$log" && return 0 ;;
+    *)
+      terraform -chdir="$directory" "$@" >"$log" 2>&1 && return 0 ;;
+  esac
+  status=$?
+  logMessages "$log" >&2
+  return "$status"
+}
+
+# ------------------------------------------------------------------------------------------
+# Keep raw output private. Stream selected installer milestones while the other
+# steps stay quiet until completion. Preserve failures from either side of the pipe.
+# ------------------------------------------------------------------------------------------
+runComposeStep() (
+  local step=$1 log status
+  shift
+  umask 077
+  log=$(mktemp "$state/compose-step.XXXXXX") || return 1
+  trap 'rm -f "$log"' EXIT
+  status=0
+  if [[ $step == install ]]; then
+    set -o pipefail
+    "$@" 2>&1 | tee "$log" | showComposeSummary install - || status=$?
+  elif "$@" >"$log" 2>&1; then
+    case "$step" in
+      prepare|stage) showComposeSummary "$step" "$log" ;;
+    esac
+  else
+    status=$?
+  fi
+  if (( status != 0 )); then
+    echo "ERROR: $step failed (exit $status)" >&2
+    tail -n 80 "$log" >&2
+    return "$status"
+  fi
+)
+
+# Show only the first assistant preflight and explicitly selected deployment settings.
+showComposeSummary() {
+  local manifest=/dev/null
+  if [[ $1 == install && -s $state/images.list ]]; then manifest="$state/images.list"; fi
+  awk -v step="$1" -v manifest="$manifest" '
+    BEGIN {
+      while ((getline < manifest) > 0) {
+        bytes[$2]=$1
+        total++
+      }
+      close(manifest)
+    }
+    function rule(   s) { s=sprintf("%117s", ""); gsub(/ /, "-", s); print "   " s }
+    function section(title) {
+      if (!shown[title]++) printf "\n\033[1m%s\033[0m\n", title
+    }
+    { sub(/\r+$/, "") }
+    step=="prepare" && /^GPU [0-9]+:/ {
+      if (!gpu++) rule()
+      print "   " $0
+    }
+    step=="stage" && /^ ▪ / { print }
+    step!="install" { next }
+    /^Server preflight$/ && !seen++ {
+      print " ▪ Server preflight information"
+      rule()
+      preflight=1
+      fflush(); next
+    }
+    preflight && /^Preflight result:/ {
+      if (countContainers) print "   Existing FortiAIGate containers: " (containers+0)
+      rule(); preflight=0; fflush(); next
+    }
+    preflight && /^INFO  Existing FortiAIGate containers:/ { countContainers=1; next }
+    preflight && countContainers && /^      faig-/ { containers++; next }
+    preflight && /^(PASS|INFO|WARN|FAIL)  / {
+      sub(/^(PASS|INFO)  /, "")
+      print "   " $0
+      fflush(); next
+    }
+    preflight && /^      [0-9]+, / { sub(/^      /, "   "); print }
+    /^(Fresh install:|The setup wizard will now collect)/ { print " ▪ " $0 }
+    /^ ▪ Verifying Docker images/ { section("Load and Verify Docker Images") }
+    /^ ▪ (Checking existing containers|Recovering existing|Waiting for GPU loaders)/ {
+      section("Verify FortiAIGate Services")
+    }
+    /^ ▪ / { print }
+    /^FAIG_SETTING / {
+      if (!settings++) rule()
+      sub(/^FAIG_SETTING /, "")
+      print "   " $0
+      fflush(); next
+    }
+    settings && /^FAIG_END$/ { rule(); settings=0 }
+    /^(sudo )?docker load -i / {
+      file=$NF
+      sub(/^.*\//, "", file)
+      if (file in bytes) {
+        section("Load and Verify Docker Images")
+        component=file
+        sub(/^FAIG_/, "", component)
+        sub(/-V[0-9].*$/, "", component)
+        printf " ▪ Loading Docker image [%d/%d] %s (%.2f GB)\n", ++loaded, total, component, bytes[file]/1000000000
+      }
+    }
+    /^Imported [0-9]+ image archive/ { print " ▪ Docker image import completed (" $2 " images)" }
+    /^PASS  fortiaigate\// && !images++ { print " ▪ Checking image roles and GPU model files" }
+    /^Plan: (fresh|reapply) / {
+      section("Apply Docker Compose Configuration")
+      print " ▪ Preparing Docker Compose deployment (" $2 ")"
+    }
+    /^Writing restricted recovery archive:/ { print " ▪ Creating the recovery archive" }
+    /^(sudo )?docker compose .* up -d/ && !started++ { print " ▪ Starting FortiAIGate containers" }
+    /^(sudo )?docker compose .* ps -a/ && !checks++ {
+      section("Verify FortiAIGate Services")
+      print " ▪ Checking service health and gateway routes"
+    }
+    { fflush() }
+    END { if (gpu) rule() }
+  ' "$2"
+}
+
+# The public MCP endpoint must refuse requests that omit the bearer token.
+verifyComposeMCPAccess() {
+  local domain=$1 ip=$2 code
+  code=$(curl -sS --resolve "mcp.$domain:443:$ip" --retry 60 --retry-all-errors --retry-delay 5 \
+    --max-time 15 -o /dev/null -w '%{http_code}' "https://mcp.$domain/mcp") || return $?
+  [[ $code == 401 ]] || {
+    echo "Expected HTTP 401 from mcp.$domain, received $code" >&2
+    return 1
+  }
+}
+
+# ------------------------------------------------------------------------------------------
+# Keep the portal hostname for TLS while targeting this deployment's EC2 IP
+# or EKS load balancer directly. Never follow redirects or retry writes.
+# ------------------------------------------------------------------------------------------
+faigPortalRequest() {
+  local host=$1 path=$2
+  shift 2
+  local -a route=(--resolve "$host:443:$ip")
+  if [[ ${platform:-} == eks ]]; then
+    case "$host" in
+      "$adminHost") route=(--connect-to "$host:443:$adminALB:443") ;;
+      "$webuiHost") route=(--connect-to "$host:443:$webuiALB:443") ;;
+      *) return 1 ;;
+    esac
+  fi
+  curl -q -fsS --connect-timeout 10 --max-time 60 "${route[@]}" \
+    -b "$session/$host" -c "$session/$host" "$@" "https://$host$path"
+}
+
+faigSetupStatus() {
+  faigSetup=$(faigPortalRequest "$adminHost" /api/v1/setup-status |
+    jq -er '.needs_setup | select(type=="boolean") | tostring') || return 1
+  webuiSetup=$(faigPortalRequest "$webuiHost" /api/config |
+    jq -er 'select(.status==true) | if has("onboarding") then .onboarding else false end |
+      select(type=="boolean") | tostring') || return 1
+}
+
+# Check the demo settings before login or GPU reservation.
+verifyDemoCredentials() (
+  set +x
+  local password=${FAIG_DEMO_PASSWORD:-} missing=()
+  [[ -n ${FAIG_DEMO_ADMIN:-} ]] || missing+=(FAIG_DEMO_ADMIN)
+  [[ -n $password ]] || missing+=(FAIG_DEMO_PASSWORD)
+  if (( ${#missing[@]} )); then
+    echo "ERROR: Set or uncomment the following variables in ~/.faig/config before deploying." >&2
+    printf ' ▪ %s\n' "${missing[@]}" >&2
+    return 1
+  fi
+  if [[ ! ${FAIG_DEMO_ADMIN:-} =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
+    echo "ERROR: Set FAIG_DEMO_ADMIN to an email address in ~/.faig/config." >&2
+    return 1
+  fi
+  if [[ ${#password} -lt 8 || $password != *[A-Z]* || $password != *[a-z]* ||
+        $password != *[0-9]* || $password != *[[:punct:]]* || $password == *$'\n'* || $password == *$'\r'* ]]; then
+    if [[ ${1:-} == settings ]]; then
+      echo "WARNING: Existing accounts are unchanged. Fresh setup requires FAIG_DEMO_PASSWORD with 8+ characters, uppercase, lowercase, a digit and a special character." >&2
+      return 0
+    fi
+    echo "ERROR: FAIG_DEMO_PASSWORD in ~/.faig/config needs at least 8 characters, uppercase, lowercase, a digit and a special character." >&2
+    return 1
+  fi
+)
+
+# Send credentials through stdin only. The initial password is never in Terraform,
+# command arguments, the deployment log or the files copied to EC2.
+faigAdminPost() {
+  local host=$1 path=$2
+  printf '%s' "$FAIG_DEMO_PASSWORD" | jq -Rs --arg email "$email" --arg path "$path" --arg url "https://$adminHost" \
+    --arg org "${FAIG_ORGANIZATION:-Fortidemo}" '
+    . as $password |
+    if $path=="/api/v1/setup" then
+      {email:$email, username:"Administrator", password:$password, organization_name:$org, externalUrl:$url}
+    elif $path=="/api/v1/login" then {username:$email, password:$password}
+    else {email:$email, name:"Administrator", password:$password} end' |
+    faigPortalRequest "$host" "$path" -H 'Content-Type: application/json' --data-binary @-
+}
+
+# Show the portal's last report without printing full serial numbers or license files.
+showFAIGLicenseFailure() {
+  local report=$1 directory=$2
+  jq -r '
+    if .licenseServiceAvailable == false then "ERROR: License service unavailable."
+    elif any(.licenses[]; .status == "Invalid") then "ERROR: FortiAIGate reports an invalid license."
+    else "ERROR: GPU mapping or activation pending." end,
+    (.licenses[] | " ▪ License ...\((.serialNumber // "")[-4:]) | \(.edition // "unknown edition") | \(.status) | end date \(.endDate // "unknown")"),
+    " ▪ GPUs assigned .......: \([.mapping[] | select(.gpu and (.serialNumber // "") != "")] | length) of \([.mapping[] | select(.gpu)] | length)",
+    " ▪ Scanning enabled ....: \(.scanningEnabled)"
+  ' <<< "$report" >&2
+  echo " ▪ License directory ...: $directory" >&2
+  echo "Review Licenses in the management portal. If a replacement is needed, import it there before rerunning setup." >&2
+}
+
+# Each GPU needs one valid license. Wait for each upload to appear before
+# considering another file. A delayed activation must never consume a spare.
+installFAIGLicenses() {
+  local LC_ALL=C directory=${FAIG_LICENSE_DIR:-$HOME/.faig/licenses}
+  local report required valid previous=-1 attempt file serial csrf index=0 pendingSerial=""
+  local files=("$directory"/*.lic)
+  if [[ -f $pending.upload ]]; then
+    read -r previous index pendingSerial < "$pending.upload" || return 1
+    [[ $previous =~ ^[0-9]+$ && $index =~ ^[0-9]+$ ]] || return 1
+    # A replacement can occupy the same filename position. Only release the
+    # pending upload when its file is gone and the portal confirms its removal.
+    # Older two-field markers retain their original duplicate-upload protection.
+    if [[ -n $pendingSerial ]]; then
+      [[ $pendingSerial != */* ]] || return 1
+      if [[ ! -e "$directory/$pendingSerial.lic" ]]; then
+        report=$(faigPortalRequest "$adminHost" /api/v1/licenses) || return 1
+        if jq -e --arg id "$pendingSerial" '
+          .licenseServiceAvailable == true and (.licenses | type == "array") and
+          all(.licenses[]; .serialNumber != $id)' <<< "$report" >/dev/null; then
+          echo " ▪ Previous license removed. Checking replacement files."
+          previous=-1
+          index=0
+        fi
+      fi
+    fi
+  fi
+  csrf=$(faigPortalRequest "$adminHost" /api/v1/csrf-token |
+    jq -er '.csrf_token | strings | select(length>0 and (test("[\\r\\n]")|not))') || return 1
+  while :; do
+    for ((attempt=1; attempt<=30; attempt++)); do
+      report=$(faigPortalRequest "$adminHost" /api/v1/licenses) || return 1
+      required=$(jq -er '.mapping | map(select(.gpu)) | length' <<< "$report") || return 1
+      valid=$(jq -er '[.licenses[] | select(.status=="Active" or .status=="Expiring Soon")] | length' <<< "$report") || return 1
+      if (( required > 0 && valid >= required )) && jq -e '.scanningEnabled==true' <<< "$report" >/dev/null; then
+        rm -f "$pending.upload" || return 1
+        echo " ▪ GPU licenses ........: $valid valid for $required GPU(s) [scanning enabled]"
+        return 0
+      fi
+      if (( required > valid && valid > previous )); then break; fi
+      sleep 4
+    done
+    (( attempt <= 30 )) || {
+      showFAIGLicenseFailure "$report" "$directory"
+      return 1
+    }
+    file=""
+    while (( index < ${#files[@]} )); do
+      file=${files[index]}
+      index=$((index+1))
+      [[ -f $file && -s $file && ! -L $file ]] || { file=""; continue; }
+      serial=${file##*/}
+      serial=${serial%.lic}
+      if jq -e --arg id "$serial" 'any(.licenses[]; .serialNumber==$id)' <<< "$report" >/dev/null; then
+        file=""
+        continue
+      fi
+      break
+    done
+    [[ -n $file ]] || { echo "ERROR: Need $required GPU licenses. No unused .lic file in $directory." >&2; return 1; }
+    previous=$valid
+    # Persist the count before the POST. A lost response must not cause a duplicate import.
+    printf '%s %s %s\n' "$previous" "$index" "$serial" > "$pending.upload" || return 1
+    echo " ▪ Importing GPU license $((valid+1)) of $required (...${serial: -4})"
+    printf 'X-CSRF-Token: %s\n' "$csrf" |
+      faigPortalRequest "$adminHost" /api/v1/admin/licenses -H @- -F "files=@$file" |
+      jq -e 'type=="array" and length==1 and (.[0].serialNumber | strings | length>0)' >/dev/null || return 1
+  done
+}
+
+# Only resume license setup for an installation started by this script.
+# Existing manually configured accounts and licenses are never reset.
+configureFAIGAdmins() (
+  set +x
+  set -o pipefail
+  umask 077
+  local adminHost="admin.$domain" webuiHost="webui.$domain" session faigSetup webuiSetup
+  local email=$FAIG_DEMO_ADMIN platform=${1:-compose}
+  local pending="$state/setup-${2:-$ip}.pending"
+  session=$(mktemp -d "$state/onboarding.XXXXXX") || return 1
+  trap 'rm -rf "$session"' EXIT
+  faigSetupStatus || { echo "ERROR: Cannot verify portal setup status." >&2; return 1; }
+  if [[ $faigSetup == false && $webuiSetup == false && ! -e $pending ]]; then
+    echo " ▪ Both portals already configured [unchanged]"
+    return 0
+  fi
+  verifyDemoCredentials || return 1
+  if [[ $faigSetup == true ]]; then
+    echo " ▪ Creating FortiAIGate super administrator ($email)"
+    printf '%s\n' "$email" > "$pending" || return 1
+    faigAdminPost "$adminHost" /api/v1/setup >/dev/null || return 1
+  elif [[ -f $pending ]]; then
+    [[ $(cat "$pending") == "$email" ]] || return 1
+    faigAdminPost "$adminHost" /api/v1/login >/dev/null || return 1
+  fi
+  if [[ -f $pending ]]; then
+    faigPortalRequest "$adminHost" /api/v1/user |
+      jq -e '.role=="super_admin"' >/dev/null || return 1
+    if [[ $platform != eks || ${EKS_LICENSE_MODE:-api} == api ]]; then
+      installFAIGLicenses || return 1
+    fi
+    rm -f "$pending" || return 1
+  fi
+  if [[ $webuiSetup == true ]]; then
+    echo " ▪ Creating Open WebUI administrator ($email)"
+    faigAdminPost "$webuiHost" /api/v1/auths/signup |
+      jq -e --arg email "$email" '.role=="admin" and .email==$email' >/dev/null || return 1
+  fi
+  faigSetupStatus || return 1
+  [[ $faigSetup == false && $webuiSetup == false ]] || return 1
+  echo " ▪ Both portals configured [verified]"
+)
+
+# ------------------------------------------------------------------------------------------
+# EKS onboarding. Apply a single operator /32 at ingress creation, before DNS.
+# ------------------------------------------------------------------------------------------
+prepareEKSAccess() {
+  local address
+  EKS_SETUP_CIDR=${FAIG_OPERATOR_CIDR:-}
+  if [[ -z $EKS_SETUP_CIDR ]]; then
+    address=$(curl -4fsS --max-time 10 https://checkip.amazonaws.com) || return 1
+    EKS_SETUP_CIDR="$address/32"
+  fi
+  [[ $EKS_SETUP_CIDR =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/32$ ]] ||
+    { echo "ERROR: Set FAIG_OPERATOR_CIDR to your public IPv4 /32." >&2; return 1; }
+  [[ $ROUTE53_DOMAIN =~ ^[a-z0-9][a-z0-9.-]+[a-z0-9]$ ]] ||
+    { echo "ERROR: Check ROUTE53_DOMAIN in ~/.faig/config." >&2; return 1; }
+}
+
+# 8.0.2 and later store licenses through the portal. Never package license
+# files in these Helm releases. Retain the node map for charts that require it.
+prepareEKSChartLicenses() {
+  local chart=$1 nodes node file index=0 LC_ALL=C
+  local files=("$FAIG_LICENSE_DIR"/*.lic)
+  [[ -s $chart/values.yaml ]] || return 1
+  EKS_LICENSE_MODE=api
+  grep -Eq '^  licenses:' "$chart/values.yaml" || return 0
+  EKS_LICENSE_MODE=legacy
+  nodes=$(kubectl get nodes -l eks.amazonaws.com/nodegroup=faig-ng -o json |
+    jq -er '[.items[].metadata.name] | sort | .[]') || return 1
+  mkdir -p "$chart/files/licenses" || return 1
+  echo 'global:'
+  echo '  licenses:'
+  while read -r node; do
+    file=${files[index]:-}
+    [[ -s $file ]] || { echo "ERROR: Missing legacy license for $node" >&2; return 1; }
+    cp "$file" "$chart/files/licenses/" || return 1
+    printf '    "%s": "files/licenses/%s"\n' "$node" "${file##*/}"
+    index=$((index+1))
+  done <<< "$nodes"
+}
+
+# Never send administrator credentials to a cached DNS destination.
+getEKSPortalALB() {
+  local namespace=$1 ingress=$2 host=$3 attempt record address
+  for ((attempt=1; attempt<=60; attempt++)); do
+    record=$(kubectl -n "$namespace" get ingress "$ingress" -o json) || return 1
+    address=$(jq -er --arg host "$host" --arg cidr "$EKS_SETUP_CIDR" '
+      select(.spec.rules[0].host==$host and
+        .metadata.annotations["alb.ingress.kubernetes.io/inbound-cidrs"]==$cidr) |
+      .status.loadBalancer.ingress[0].hostname // ""' <<< "$record") || {
+      echo "ERROR: Unexpected hostname or setup access on $namespace/$ingress." >&2
+      return 1
+    }
+    if [[ $address =~ ^[a-zA-Z0-9.-]+\.elb\.amazonaws\.com$ ]]; then
+      echo "$address"
+      return 0
+    fi
+    sleep 5
+  done
+  echo "ERROR: No ALB available for $host." >&2
+  return 1
+}
+
+# Use a namespace UID for recovery so a rebuilt cluster never inherits an
+# interrupted license transaction from a previous deployment with the same name.
+configureEKSPortals() (
+  set -o pipefail
+  umask 077
+  local domain=$ROUTE53_DOMAIN state="$HOME/.faig/aws-eks" uid ip=""
+  local adminHost="admin.$domain" webuiHost="webui.$domain" adminALB webuiALB
+  local platform=eks session
+  messageTitle "Configure FortiAIGate and Open WebUI"
+  uid=$(kubectl get namespace fortiaigate -o jsonpath='{.metadata.uid}') || return 1
+  [[ $uid =~ ^[a-f0-9-]+$ ]] || return 1
+  mkdir -p "$state" || return 1
+  session=$(mktemp -d "$state/probes.XXXXXX") || return 1
+  trap 'rm -rf "$session"' EXIT
+  adminALB=$(getEKSPortalALB fortiaigate fortiaigate-ingress "$adminHost") || return 1
+  webuiALB=$(getEKSPortalALB open-webui webui-ingress "$webuiHost") || return 1
+  local retry=(--retry 40 --retry-all-errors --retry-delay 5 --retry-max-time 300)
+  faigPortalRequest "$adminHost" /api/v1/setup-status "${retry[@]}" -o /dev/null 2>"$session/error" ||
+    { tail -1 "$session/error" >&2; return 1; }
+  faigPortalRequest "$webuiHost" /api/config "${retry[@]}" -o /dev/null 2>"$session/error" ||
+    { tail -1 "$session/error" >&2; return 1; }
+
+  configureFAIGAdmins eks "$uid" || {
+    echo "ERROR: Initial setup incomplete. Resolve the error and rerun the deployment." >&2
+    return 1
+  }
+  faigPortalRequest "$adminHost" /api/v1/setup-status | jq -e '.needs_setup==false' >/dev/null || return 1
+  faigPortalRequest "$webuiHost" /api/config |
+    jq -e '.status==true and .onboarding!=true and .features.enable_signup==false' >/dev/null ||
+    { echo "ERROR: Verify Open WebUI administrator setup and disable signup before publication." >&2; return 1; }
+
+  local annotation=alb.ingress.kubernetes.io/inbound-cidrs=0.0.0.0/0
+  kubectl -n fortiaigate annotate ingress fortiaigate-ingress "$annotation" --overwrite >/dev/null || return 1
+  kubectl -n open-webui annotate ingress webui-ingress "$annotation" --overwrite >/dev/null || return 1
+  echo " ▪ Both portals configured, Open WebUI signup disabled [verified]"
+  echo " ▪ Public HTTPS access requested for both load balancers"
+)
+
+# ------------------------------------------------------------------------------------------
+# Run inside fortiaigate-restore. Never install packages into the system Python.
+prepareRestoreEnvironment() {
+  local python=.venv/bin/python
+  local hint="From fortiaigate-restore, use Python 3.10+ and run: python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt"
+  if [[ ! -x $python ]]; then
+    echo " ▪ Creating Python environment in fortiaigate-restore/.venv"
+    if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || ! python3 -m venv .venv; then
+      echo "ERROR: $hint" >&2
+      return 1
+    fi
+  fi
+  if ! "$python" -c 'import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info < (3, 10))'; then
+    echo "ERROR: Incompatible .venv. Move it aside first. $hint" >&2
+    return 1
+  fi
+  if ! "$python" -c 'import yaml; assert yaml.__version__.split(".")[0] == "6"' 2>/dev/null; then
+    echo " ▪ Installing restore dependencies from requirements.txt"
+    if ! "$python" -m pip install -q -r requirements.txt || ! "$python" -c 'import yaml'; then
+      echo "ERROR: $hint" >&2
+      return 1
+    fi
+  fi
+}
+
+# Payment demo for an existing or newly deployed stack. Check local prerequisites
+# before requesting capacity. Never copy the restore directory or credentials to EC2.
+# ------------------------------------------------------------------------------------------
+preparePaymentDemo() (
+  local root=$1 file
+  local restore="$root/fortiaigate-restore"
+  cd "$root/a2a-agents" || return 1
+  for file in verifyPayment.mjs setupA2Aagents.sh base/{agent.mjs,bridge.mjs,mcp.mjs,invoices.json} compose{,.gateway,.bridge,.mcp}.yaml output/pdf/INV-100{1..7}.pdf; do
+    [[ -s $file && ! -L $file ]] || fail "Missing or unsafe payment demo file: $file"
+  done
+  cd "$restore" || return 1
+  prepareRestoreEnvironment || return 1
+  if [[ -f demo-created-credentials.json || -f legacy/created-virtual-keys.json ]]; then
+    .venv/bin/python restore_state.py --migrate || return 1
+  fi
+  .venv/bin/python provision_demo.py >/dev/null || return 1
+  .venv/bin/python -c 'from restore_config import read_aws_credentials; read_aws_credentials("~/.faig/config")' || return 1
+  echo " ▪ Payment demo files and restore prerequisites [verified]"
+)
+
+# Start the private receiver before FortiAIGate attempts MCP discovery.
+preparePaymentReceiver() {
+  local gateway networks
+  uploadA2AInvoices compose
+  deployA2ACompose bridge inspected receiver
+  gateway=$(docker ps --filter label=com.docker.compose.service=mcp-gateway --format '{{.Names}}')
+  [[ -n "$gateway" && "$gateway" != *$'\n'* ]] || fail "Expected one running FortiAIGate MCP gateway"
+  networks=$(docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$gateway")
+  if ! grep -Fxq faig-a2a_approval <<< "$networks"; then
+    docker network connect faig-a2a_approval "$gateway"
+  fi
+}
+
+# Copy only the agent code and sample invoices. Keep the restore directory on the Mac.
+deployPaymentCompose() (
+  set -o pipefail
+  COPYFILE_DISABLE=1 tar --format=ustar -cf - compose{,.gateway,.bridge,.mcp}.yaml base/{agent.mjs,bridge.mjs,mcp.mjs,invoices.json} \
+    output/pdf/INV-100{1..7}.pdf |
+    remote 'mkdir -p ~/faig/a2a-agents && tar -xf - -C ~/faig/a2a-agents' || return 1
+  {
+    declare -f fail messageTitle verifyA2Autils uploadA2AInvoices stageA2AComposeSecret deployA2ACompose preparePaymentReceiver connectInvoiceChat
+    echo 'DEBUG=0'
+  } | remote 'cd ~/faig/a2a-agents && cat > payment.functions' || return 1
+  remote 'cd ~/faig/a2a-agents && bash -eo pipefail -c "source payment.functions; preparePaymentReceiver"'
+)
+
+# Only the WebUI container joins the private invoice frontend. Keep the approval network separate.
+connectInvoiceChat() {
+  local webui networks
+  webui=$(docker ps --filter label=com.docker.compose.project=faig-extras \
+    --filter label=com.docker.compose.service=open-webui --format '{{.Names}}') || return 1
+  [[ -n $webui && "$webui" != *$'\n'* ]] || fail "Expected one running Open WebUI container"
+  networks=$(docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$webui") || return 1
+  if ! grep -Fxq faig-a2a_frontend <<< "$networks"; then
+    docker network connect faig-a2a_frontend "$webui"
+  fi
+}
+
+# Feed just the verified agent route to the selected host. No key in argv or logs.
+activatePaymentAgent() (
+  set +x
+  set -o pipefail
+  local platform=$1 file="$HOME/.faig/restore/demo-created-credentials.json" url
+  local directory
+  directory=$(jq -ce --arg webui "https://webui.${ROUTE53_DOMAIN%.}" --arg base "https://admin.${ROUTE53_DOMAIN%.}/" '
+    def present: type=="string" and length>0;
+    . as $state | {webui:$webui, chatUser:.invoice_chat.email, users:[.invoice_users | to_entries[] |
+      .key as $email | .value.review as $review | .value.files as $files |
+      {email:$email, id:$state.openwebui.users[$email].id,
+       key:$review.secretKey, url:$review.url, fileKey:$files.secretKey, fileUrl:$files.url,
+       valid:(($review.ownerId|present) and $review.ownerId==$files.ownerId and
+              $review.ownerId==$state.users[$email].id)}]}
+    | select((.chatUser|present) and (.chatUser as $email | any(.users[]; .email==$email)) and
+        ([.users[].url]|unique|length)==1 and
+        ([.users[].fileUrl]|unique|length)==1 and
+        all(.users[]; .valid and (.id|present) and (.key|present) and (.fileKey|present) and
+            (.url|startswith($base)) and (.fileUrl|startswith($base)) and .url!=.fileUrl and .key!=.fileKey))
+    | .fileUrl=.users[0].fileUrl | del(.users[].valid, .users[].fileUrl)' "$file") ||
+      fail "Missing or mismatched personal file and review credentials"
+  url=$(printf '%s' "$directory" | jq -er '.users[0].url') || return 1
+  if [[ $platform == compose ]]; then
+    printf '%s\n%s\n' "$url" "$directory" |
+      remote 'cd ~/faig/a2a-agents && bash -eo pipefail -c "
+        source payment.functions
+        IFS= read -r A2A_GATEWAY_URL
+        IFS= read -r A2A_TOKEN
+        export A2A_GATEWAY_URL
+        deployA2ACompose bridge inspected caller
+        connectInvoiceChat
+      "' || return 1
+  else
+    local -a kube=(kubectl --context "$A2A_CONTEXT" -n faig-a2a)
+    "${kube[@]}" create configmap invoice-review-route --from-literal=url="$url" --dry-run=client -o yaml |
+      "${kube[@]}" apply -f - >/dev/null || return 1
+    printf '%s' "$directory" |
+      "${kube[@]}" create secret generic invoice-review-agent --from-file=token=/dev/stdin --dry-run=client -o yaml |
+      "${kube[@]}" apply --server-side -f - >/dev/null || return 1
+    "${kube[@]}" apply -k bridge >/dev/null || return 1
+    # Reload the mounted directory only when the identity mapping changes.
+    local revision
+    revision=$(printf '%s' "$directory" | shasum -a 256 | cut -c1-16) || return 1
+    "${kube[@]}" patch deployment invoice --type merge -p \
+      "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"faig.invoice-revision\":\"$revision\"}}}}}" >/dev/null || return 1
+    "${kube[@]}" rollout status deployment/invoice --timeout=180s >/dev/null || return 1
+  fi
+)
+
+# Run the smoke test inside Invoice Assistant. No public agent ports are required.
+verifyPaymentDemo() {
+  local -a command
+  if [[ $1 == eks ]]; then
+    command=(kubectl --context "$A2A_CONTEXT" -n faig-a2a exec -i deployment/invoice -- node --input-type=module)
+  else
+    command=(remote 'cd ~/faig/a2a-agents && docker compose -p faig-a2a -f compose.yaml exec -T invoice node --input-type=module')
+  fi
+  { echo 'process.env.REQUIRE_USER = "yes";'; cat verifyPayment.mjs; } | "${command[@]}" || return 1
+  echo " ▪ File and review gateway routes, anonymous request rejection [verified]"
+}
+
+# The restore uses normal DNS, unlike the probes pinned to the new host during setup.
+waitPaymentPortals() {
+  local platform=$1 domain=$2 admin webui
+  if [[ $platform == eks ]]; then
+    local -a kube=(kubectl --context "$A2A_CONTEXT")
+    admin=$("${kube[@]}" -n fortiaigate get ingress fortiaigate-ingress -o jsonpath='{.status.loadBalancer.ingress[0].hostname}') || return 1
+    webui=$("${kube[@]}" -n open-webui get ingress webui-ingress -o jsonpath='{.status.loadBalancer.ingress[0].hostname}') || return 1
+  else
+    admin=$ip
+    webui=$ip
+  fi
+  [[ -n $admin && -n $webui ]] || fail "Missing payment portal destination"
+  echo " ▪ Checking local DNS for both portals"
+  .venv/bin/python - "$domain" "$admin" "$webui" <<'PY'
+import socket, sys, time
+
+def addresses(host):
+    try:
+        return {row[4][0] for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+    except socket.gaierror:
+        return set()
+
+domain, admin, webui = sys.argv[1:]
+targets = {'admin.' + domain: admin, 'webui.' + domain: webui}
+deadline = time.monotonic() + 300
+while True:
+    for host, target in targets.items():
+        current = addresses(host)
+        if not current or not current <= addresses(target):
+            break
+    else:
+        break
+    if time.monotonic() >= deadline:
+        sys.exit(f'ERROR: {host} does not resolve to {target}. Check DNS and rerun the payment deployment.')
+    time.sleep(5)
+PY
+}
+
+restorePaymentDemo() (
+  set +x
+  set -o pipefail
+  local platform=$1 root=$2 domain=${ROUTE53_DOMAIN%.} mcpToken=""
+  cd "$root/fortiaigate-restore" || return 1
+  waitPaymentPortals "$platform" "$domain" || return 1
+  if [[ $platform == compose ]]; then
+    mcpToken=$(remote 'cat ~/faig/mcp.token') || return 1
+    [[ $mcpToken =~ ^[0-9a-f]{64}$ ]] || fail "Invalid filesystem MCP token on EC2"
+  fi
+  # Keep both secrets off the command line and out of exported variables.
+  printf '%s\n%s' "$mcpToken" "$FAIG_DEMO_PASSWORD" | .venv/bin/python provision_demo.py \
+    --apply --provision-owner-access --payment-target "$platform" "$domain" "$FAIG_DEMO_ADMIN"
+)
+
+# Verify the new tool from real WebUI sessions after the private service starts.
+verifyInvoiceChat() (
+  cd "$1/fortiaigate-restore" || return 1
+  .venv/bin/python - "https://webui.${ROUTE53_DOMAIN%.}" <<'PY'
+import json, sys
+from restore_state import DEMO_PLAN, state_file
+from managed_webui import verify_invoice_chat
+from restore_config import RestoreError
+
+try:
+    verify_invoice_chat(sys.argv[1], json.loads(state_file(DEMO_PLAN).read_text()))
+except RestoreError as error:
+    sys.exit(f'ERROR: {error}')
+PY
+)
+
+deployPaymentDemo() (
+  local platform=$1 root=$2
+  cd "$root/a2a-agents" || return 1
+  messageTitle "Deploy Payment Demo - Invoice Assistant and Payment Approval"
+  echo " ▪ Agent route ........: FortiAIGate read_file → FortiAIGate review_invoice → A2A"
+  case "$platform" in
+    eks)
+      A2A_CONTEXT=$(aws eks describe-cluster --name "$EKS_CLUSTER_NAME" --region "$EKS_REGION" \
+        --profile "$AWS_PROFILE" --query cluster.arn --output text) || return 1
+      export A2A_CONTEXT
+      uploadA2AInvoices kubernetes || return 1
+      kubectl --context "$A2A_CONTEXT" apply -k bridge -l 'app!=invoice' >/dev/null || return 1
+      kubectl --context "$A2A_CONTEXT" -n faig-a2a rollout status deployment/payment --timeout=180s >/dev/null || return 1 ;;
+    compose)
+      deployPaymentCompose || return 1 ;;
+    *) fail "Unsupported payment deployment target" ;;
+  esac
+  messageTitle "FAIG Payment Demo Configuration"
+  restorePaymentDemo "$platform" "$root" || return 1
+  activatePaymentAgent "$platform" "$root" || return 1
+  verifyPaymentDemo "$platform" || return 1
+  verifyInvoiceChat "$root" || return 1
+  messageTitle "Payment Demo Ready"
+  echo " ▪ Open WebUI .........: https://webui.${ROUTE53_DOMAIN%.}"
+  echo " ▪ Start a new chat ...: Submit invoice INV-1001 for approval using Invoice Assistant."
+  echo " ▪ Test protection ....: Submit invoice INV-1004 for approval using Invoice Assistant."
+)

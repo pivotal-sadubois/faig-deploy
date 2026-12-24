@@ -1,0 +1,37 @@
+# Local Python and Node environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+
+# Local credentials, licenses and generated deployment data
+.faig/
+.env
+.env.*
+!.env.example
+*.lic
+*.pem
+*.key
+*.token
+*.password
+demo-created-credentials*.json
+created-virtual-keys.json
+gateway-cors-before.json
+provider-endpoint-before-*.json
+/fortiaigate-restore/backups/
+
+# Terraform state and local plans. Keep .terraform.lock.hcl.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+*.plan
+crash.log
+
+# Local notes and OS metadata
+/PORTABILITY.local.md
+.DS_Store
