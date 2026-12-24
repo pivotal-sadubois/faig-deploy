@@ -1,0 +1,42 @@
+services:
+  open-webui:
+    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      WEBUI_AUTH: "true"
+      WEBUI_URL: https://webui.${DOMAIN}
+      ENABLE_SIGNUP: "${SIGNUP}"
+      ENABLE_PERSISTENT_CONFIG: "false"
+      ENABLE_OLLAMA_API: "false"
+    volumes:
+      - webui:/app/backend/data
+
+  filesystem-mcp:
+    image: ${MCP_IMAGE:-ghcr.io/njbrake/filesystem-mcp-server:main}
+    restart: unless-stopped
+    command: ["--allowed-root", "/data", "--port", "8123"]
+    ports:
+      - "127.0.0.1:8123:8123"
+    volumes:
+      - mcp:/data
+
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      DOMAIN: ${DOMAIN}
+      CLIENTS: ${CLIENTS}
+      MCP_TOKEN: ${MCP_TOKEN:?Missing MCP token}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - gateway-config:/config
+
+volumes:
+  webui:
+  mcp:
+  certificates:
+  gateway-config:

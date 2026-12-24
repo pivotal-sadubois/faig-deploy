@@ -1,0 +1,67 @@
+# FortiAIGate 8.0.3 CLI 0.7.2 requires a TTY. Match prompts before supplying answers.
+set timeout 180
+set phase [lindex $argv 0]
+set release [lindex $argv 1]
+set target [lindex $argv 2]
+set root [file normalize state]
+proc expect_text {text} {
+    global timeout
+    expect {
+        -exact "$text" { return }
+        eof { puts stderr "Assistant exited before '$text'"; exit 1 }
+        timeout { puts stderr "Timed out waiting for '$text'"; exit 1 }
+    }
+}
+proc answer {text value} {
+    expect_text $text
+    send -- "$value\r"
+}
+proc choose {label value} {
+    expect_text $label
+    expect -re {Choice \[[0-9]+\]: $} {
+        send -- "$value\r"
+    } timeout { exit 1 } eof { exit 1 }
+}
+spawn -noecho bash assistant/deploy-docker-compose.sh --data-root $root
+if {$phase eq "configure"} {
+    choose "Where are the FortiAIGate images?" 1
+    answer "Absolute folder containing release image archives: " $release
+    choose "Release images found in $release" 1
+    answer {HTTPS port [443]: } 9443
+    answer {HTTP redirect port [8081]: } 8081
+    choose "Bind HTTP redirect to 127.0.0.1 only" 1
+    choose "Enable GPU content inspection" 1
+    answer {GPU numbers, comma separated [1]: } 1
+    answer {LLM gateway memory in GB (minimum 2) [8]: } 8
+    answer {Log retention storage budget in GB (minimum 8) [16]: } 16
+    choose "Service log level" 2
+    answer {Deployment namespace [fortiaigate]: } fortiaigate
+    choose "Use a FortiCare proxy" 2
+    choose "Enable FortiGate integration" 2
+    expect_text "Saved deployment configuration:"
+} elseif {$phase eq "preflight"} {
+    # The assistant checks the host before showing the menu. Go straight to Exit.
+    expect_text "Preflight result:"
+} elseif {$phase eq "apply"} {
+    expect_text "3. Deploy or reapply Docker Compose"
+    answer "Choice: " 3
+    set timeout 3600
+    expect {
+        -exact "Plan: fresh nothing -> $target" {}
+        -exact "Plan: reapply $target -> $target" {}
+        -re {Plan: (upgrade|downgrade)} { puts stderr "Manual release migration required"; exit 1 }
+        timeout { exit 1 }
+        eof { exit 1 }
+    }
+    expect {
+        -exact "Create it now" { answer {Choice [1]: } 1; exp_continue }
+        -exact "Type exactly APPLY to continue: " { send -- "APPLY\r" }
+        timeout { exit 1 }
+        eof { exit 1 }
+    }
+} else { exit 2 }
+expect_text "6. Exit"
+answer "Choice: " 6
+expect eof
+set status [wait]
+exit [lindex $status 3]

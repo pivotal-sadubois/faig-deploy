@@ -1,0 +1,39 @@
+{
+	admin off
+}
+
+# During initial account setup only the operator can reach the two UIs.
+(onboarding) {
+	@blocked not remote_ip {$CLIENTS}
+	respond @blocked 403
+}
+
+admin.{$DOMAIN} {
+	import onboarding
+	# The Deployment Assistant creates a self-signed certificate on this host.
+	reverse_proxy https://127.0.0.1:9443 {
+		header_up Host {host}
+		transport http {
+			tls_insecure_skip_verify
+		}
+	}
+}
+
+webui.{$DOMAIN} {
+	import onboarding
+	reverse_proxy 127.0.0.1:18080
+}
+
+mcp.{$DOMAIN} {
+	@authorized {
+		path /mcp /mcp/*
+		header Authorization "Bearer {$MCP_TOKEN}"
+	}
+	handle @authorized {
+		reverse_proxy 127.0.0.1:8123 {
+			header_up -Authorization
+			flush_interval -1
+		}
+	}
+	respond 401
+}
