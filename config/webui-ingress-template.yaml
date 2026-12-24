@@ -1,9 +1,10 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: demo-app-ingress
+  name: webui-ingress
   annotations:
     alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/inbound-cidrs: "XXX_OPERATOR_CIDR_XXX"
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/certificate-arn: XXX_ARN_XXX
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
@@ -11,13 +12,13 @@ metadata:
 spec:
   ingressClassName: alb
   rules:
-    - host: demo.XXXDOMAINXXX
+    - host: webui.XXXDOMAINXXX
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: demo-app
+                name: open-webui
                 port:
                   number: 80

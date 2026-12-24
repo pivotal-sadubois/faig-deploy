@@ -1,6 +1,3 @@
-global:
-XXXLICENSESXXX
-
 fortiaigate:
   gpu:
     enabled: true
@@ -32,6 +29,7 @@ ingress:
   host: "admin.XXXDOMAINXXX"
   annotations:
     alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/inbound-cidrs: "XXX_OPERATOR_CIDR_XXX"
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/certificate-arn: "XXX_ARN_XXX"
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
