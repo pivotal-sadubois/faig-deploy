@@ -1,0 +1,82 @@
+# Edit this file, then run: python3 restore_config.py --dry-run
+connection:
+  # Host only: the admin GUI is at /ui; the script calls /api/v1 directly.
+  base_url: https://admin.faig.example.org
+  username: admin@example.org
+
+# Read BEDROCK_ACCESS_KEY_ID and BEDROCK_SECRET_ACCESS_KEY from this file.
+aws_credentials_file: ~/.faig/config
+
+organization:
+  name: Fortidemo
+  external_url: https://webui.faig.example.org
+
+providers:
+  - id: bedrock-eu-north-1
+    name: Bedrock London
+    region: eu-west-2
+    credential_name: eu-north-1-key
+    credential_description: Bedrock Nordic Credentials
+    # Add more Bedrock model IDs here. Listed models are enabled by default.
+    models:
+      - id: eu.anthropic.claude-sonnet-4-6
+        public_name: claude-sonnet-4-6
+        # enabled: false        # Optional; defaults to true.
+
+pricing:
+  aws_bedrock:
+    discount_percent: 5
+    request_fee: 0.004
+
+detectors:
+  - name: Tax Information
+    description: Block Confidential Tax Information
+    action: block
+    rules:
+      - name: Rule 1
+        # The embedded double quotes are present in the original rule text.
+        violate_if:
+          - '"The Prompt ask for Tax Information"'
+        exempt_if:
+          - '"The Prompt only ask what a term means."'
+
+guardrails:
+  - name: Protect Tax Information
+    description: Protect sensible and confidential client tax information
+    detectors:
+      - Tax Information
+
+workspaces:
+  - name: Tax Authority
+    description: Cantonal Tax Authority of Zürich
+    # The login administrator is assigned automatically.
+    tpm: 100000
+    rpm: 10000
+    providers:
+      - bedrock-eu-north-1
+
+policies:
+  - name: Task Protection Policy
+    description: 'Protection Policy to prevent sensible client tax information '
+    input_guardrails:
+      - Protect Tax Information
+    workspaces:
+      - Tax Authority
+    providers:
+      - bedrock-eu-north-1
+
+# Every --apply creates a NEW service key; name_prefix gets a unique suffix.
+# Its full secret is displayed immediately and saved in created-virtual-keys.json.
+virtual_keys:
+  - name_prefix: OpenWebUI
+    workspace: Tax Authority
+    providers:
+      - bedrock-eu-north-1
+    policies:
+      - Task Protection Policy
+
+settings:
+  block_message: This request was blocked by FortiAIGate as it triggered our safety systems.
+  unsupported_endpoint_passthrough: false
+  direct_api_keys: false
+  require_virtual_key: true

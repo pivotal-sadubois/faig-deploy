@@ -1,0 +1,12 @@
+# Local Python environment
+.venv/
+__pycache__/
+*.py[cod]
+
+# Private credentials, rollback data and temporary atomic writes
+demo-created-credentials*.json
+created-virtual-keys.json
+gateway-cors-before.json
+provider-endpoint-before-*.json
+.faig-*
+/backups/
